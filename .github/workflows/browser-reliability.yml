@@ -33,8 +33,8 @@ jobs:
       OUT_DIR: /tmp/uiai-browser-reliability/${{ github.run_id }}-${{ github.run_attempt }}
       # The reliability lane is disposable and must not share caches, mounts,
       # credentials, or browser state with the persistent OVH workers.
-      GOMODCACHE: ${{ runner.temp }}/uiai-go-mod
-      GOCACHE: ${{ runner.temp }}/uiai-go-build
+      GOMODCACHE: /tmp/uiai-go-mod/${{ github.run_id }}-${{ github.run_attempt }}
+      GOCACHE: /tmp/uiai-go-build/${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
       - name: Bind qualification to this isolated revision
