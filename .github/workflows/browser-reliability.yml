@@ -22,10 +22,8 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - lane: queue-guard
-            runner: ubuntu-latest
           - lane: browser
-            runner: [self-hosted, ovh, uiai-engine]
+            runner: ubuntu-latest
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -33,20 +31,23 @@ jobs:
     timeout-minutes: 15
     env:
       OUT_DIR: /tmp/uiai-browser-reliability/${{ github.run_id }}-${{ github.run_attempt }}
-      # Self-hosted lane isolation: four Actions runners share this host and
-      # its default ~/go/pkg/mod; concurrent extraction by other repos'
-      # jobs with different toolchains corrupts shared extracts mid-build
-      # (recurring sqlite/uuid/gson/rod "no such file" failures). uiai-engine
-      # uses its own module cache.
-      GOMODCACHE: /home/wirebot/go/pkg/mod/uiai-engine
-      GOCACHE: /home/wirebot/.cache/go-build/uiai-engine
+      # The reliability lane is disposable and must not share caches, mounts,
+      # credentials, or browser state with the persistent OVH workers.
+      GOMODCACHE: ${{ runner.temp }}/uiai-go-mod
+      GOCACHE: ${{ runner.temp }}/uiai-go-build
     steps:
       - uses: actions/checkout@v4
-      - name: Bound OVH runner queue wait
-        if: matrix.lane == 'queue-guard'
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/check-runner-queue.py
+      - name: Bind qualification to this isolated revision
+        if: matrix.lane == 'browser'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if curl -fsS --max-time 1 http://127.0.0.1:7456/health >/dev/null 2>&1; then
+            echo "::error::port 7456 is unexpectedly occupied on the disposable runner"
+            exit 1
+          fi
+          git diff --exit-code
       - uses: actions/setup-go@v5
         if: matrix.lane == 'browser'
         with:
@@ -58,7 +59,7 @@ jobs:
           if command -v google-chrome-stable >/dev/null || command -v google-chrome >/dev/null || command -v chromium-browser >/dev/null || command -v chromium >/dev/null; then
             echo "existing browser runtime available"
           else
-            echo "::error::Chrome/Chromium missing on the named OVH runner; restore its approved runtime before rerunning"
+            echo "::error::Chrome/Chromium missing on the disposable GitHub-hosted runner image"
             exit 1
           fi
       - name: Go tests
