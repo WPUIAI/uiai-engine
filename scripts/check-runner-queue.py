@@ -25,7 +25,7 @@ def await_runner(read_jobs, timeout=120, clock=time.monotonic, pause=time.sleep)
             if status not in ('queued','waiting','pending'):
                 raise RuntimeError('runner queue state unknown; inspect this run')
         if clock()>=deadline:
-            raise RuntimeError('OVH browser runner did not start within120s; restore online ovh/uiai-engine labels and Chrome capacity, then rerun this workflow')
+            raise RuntimeError('Browser Reliability job did not start within 120s; inspect GitHub-hosted runner capacity, then rerun this workflow')
         pause(min(5,max(0,deadline-clock())))
 
 def main():
@@ -41,7 +41,7 @@ def main():
         except Exception:
             raise RuntimeError('runner queue API unavailable; inspect this run and Actions read permissions') from None
     await_runner(read_jobs)
-    print('OVH browser lane admitted; queue guard complete')
+    print('Hosted browser lane admitted; queue guard complete')
 
 if __name__=='__main__':
     try:main()

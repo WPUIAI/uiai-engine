@@ -8,6 +8,7 @@ set -euo pipefail
 : "${REMOTE_HOST:=}"
 : "${REMOTE_USER:=}"
 : "${REMOTE_PORT:=22}"
+: "${REMOTE_STRICT_HOST_KEY_CHECKING:=accept-new}"
 : "${REMOTE_INSTALL_ROOT:=/home/wpuiai/uiai-engine}"
 : "${REMOTE_SERVICE_NAME:=uiai-engine-ovh.service}"
 : "${REMOTE_HEALTH_URL:=http://127.0.0.1:7456/health}"
@@ -62,8 +63,8 @@ REMOTE_TARGET="$REMOTE_HOST"
 if [[ -n "$REMOTE_USER" ]]; then
   REMOTE_TARGET="$REMOTE_USER@$REMOTE_HOST"
 fi
-SSH=(ssh -p "$REMOTE_PORT" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$REMOTE_TARGET")
-SCP=(scp -P "$REMOTE_PORT" -o BatchMode=yes -o StrictHostKeyChecking=accept-new)
+SSH=(ssh -p "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING" "$REMOTE_TARGET")
+SCP=(scp -P "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING")
 
 "${SSH[@]}" bash -s -- "$REMOTE_INSTALL_ROOT" "$REMOTE_SERVICE_NAME" <<"REMOTE_PREFLIGHT"
 set -euo pipefail
