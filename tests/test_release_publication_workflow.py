@@ -177,6 +177,8 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertIn('runs-on: ubuntu-latest',source)
         self.assertIn('fetch-depth: 0',source)
         self.assertIn('run: npm ci',source)
+        for package in ('libgtk-3-dev', 'libwebkit2gtk-4.1-dev', 'libappindicator3-dev', 'librsvg2-dev', 'patchelf'):
+            self.assertIn(package,source)
         self.assertIn('run: bash scripts/local-uiai-preflight.sh --strict',source)
         self.assertNotIn('self-hosted',source)
 
