@@ -177,7 +177,9 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertIn('runs-on: ubuntu-latest',source)
         self.assertIn('fetch-depth: 0',source)
         self.assertIn('run: npm ci',source)
-        self.assertIn('run: bash scripts/local-uiai-preflight.sh --strict',source)
+        self.assertIn('EVENT_NAME: ${{ github.event_name }}',source)
+        self.assertIn('export PREFLIGHT_FAST=1',source)
+        self.assertIn('bash scripts/local-uiai-preflight.sh --strict',source)
         self.assertNotIn('self-hosted',source)
 
     def test_deploy_caller_supplies_an_explicit_idle_target_for_each_named_worker(self):

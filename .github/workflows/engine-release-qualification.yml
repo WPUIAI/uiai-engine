@@ -41,4 +41,10 @@ jobs:
         working-directory: apps/cockpit
         run: npm ci
       - name: Run the canonical strict release preflight
-        run: bash scripts/local-uiai-preflight.sh --strict
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            export PREFLIGHT_FAST=1
+          fi
+          bash scripts/local-uiai-preflight.sh --strict
