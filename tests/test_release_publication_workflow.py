@@ -162,6 +162,7 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertNotIn('runs-on: [self-hosted, ovh, uiai-engine]',source)
         self.assertIn('id-token: write',source)
         self.assertIn('attestations: write',source)
+        self.assertEqual(source.count('id-token: write'),1)
         self.assertIn('uses: actions/attest-build-provenance@v3',source)
         self.assertIn('OVH_UIAI_SSH_KNOWN_HOSTS',source)
         self.assertIn('StrictHostKeyChecking yes',source)

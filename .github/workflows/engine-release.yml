@@ -24,8 +24,6 @@ on:
 
 permissions:
   contents: write
-  id-token: write
-  attestations: write
 
 env:
   ENGINE_ASSET_NAME: uiai-engine-linux-amd64
@@ -109,6 +107,10 @@ jobs:
     name: Build parent UIAI Engine release
     needs: [open-issue-release-gate, pull-request-release-gate, version-policy, tag-ci-proof]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     outputs:
       release_tag: ${{ steps.meta.outputs.release_tag }}
       asset_name: ${{ env.ENGINE_ASSET_NAME }}
