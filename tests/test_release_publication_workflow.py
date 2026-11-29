@@ -15,6 +15,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE = ROOT / '.github/workflows/engine-release.yml'
+ENGINE_QUALIFICATION = ROOT / '.github/workflows/engine-release-qualification.yml'
 COCKPIT = ROOT / '.github/workflows/cockpit-release.yml'
 
 
@@ -164,6 +165,15 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertIn('uses: actions/attest-build-provenance@v3',source)
         self.assertIn('OVH_UIAI_SSH_KNOWN_HOSTS',source)
         self.assertIn('StrictHostKeyChecking yes',source)
+
+    def test_strict_release_preflight_has_a_disposable_exact_ref_lane(self):
+        source=ENGINE_QUALIFICATION.read_text()
+        self.assertIn('workflow_dispatch:',source)
+        self.assertIn('runs-on: ubuntu-latest',source)
+        self.assertIn('fetch-depth: 0',source)
+        self.assertIn('run: npm ci',source)
+        self.assertIn('run: bash scripts/local-uiai-preflight.sh --strict',source)
+        self.assertNotIn('self-hosted',source)
 
     def test_deploy_caller_supplies_an_explicit_idle_target_for_each_named_worker(self):
         scripts=self.root/'scripts';scripts.mkdir()

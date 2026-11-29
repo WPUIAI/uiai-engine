@@ -37,6 +37,10 @@ On a parent engine tag push, `UIAI Engine Release + OVH Deploy`:
 Build, deploy, and publication run on disposable GitHub-hosted runners. The
 persistent OVH Actions runner is not part of this release path.
 
+Before creating an immutable Engine tag, dispatch `Engine Release Qualification`
+on the exact prepared `main` revision and require its strict preflight to pass.
+That job also uses a disposable GitHub-hosted runner.
+
 ## OVH deploy target
 
 Default target values:
