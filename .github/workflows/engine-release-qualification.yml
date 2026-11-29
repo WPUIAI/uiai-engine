@@ -5,9 +5,15 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - .github/workflows/engine-release.yml
+      - .github/workflows/engine-release-qualification.yml
       - cmd/uiai-engine/main.go
       - docs/current/.release-version-stamp
       - docs/distribution-manifest.json
+      - scripts/check-runner-queue.py
+      - scripts/deploy-engine-ovh.sh
+      - scripts/test_runner_queue.py
+      - tests/test_release_publication_workflow.py
 
 permissions:
   contents: read

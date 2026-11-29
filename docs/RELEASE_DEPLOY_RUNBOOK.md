@@ -282,13 +282,13 @@ created-session header are cleaned up; absent identity remains explicitly unknow
 Warm-up uses `system:uiai-warmup` as provenance, never an authorization grant.
 
 
-Browser Reliability binds its payload to the existing `self-hosted/ovh/uiai-engine`
-runner. A lightweight hosted matrix sibling checks only its own run's job metadata
-with Actions-read permission; a120-second admission timeout fails explicitly and
-GitHub's native matrix fail-fast cancels the still-queued sibling. It never calls
-foreign-run cancellation or needs Actions-write/runner-administration credentials.
-Missing Chrome fails explicitly without installing packages. Per-run output paths
-and required artifact uploads prevent stale or absent JSON from becoming proof.
+Browser Reliability runs only on a disposable GitHub-hosted runner. It keeps
+module, build, browser, and output state in run-specific temporary paths and first
+confirms that production port 7456 is absent. The workflow uses Actions-read only;
+it never calls foreign-run cancellation or needs Actions-write or runner-admin
+credentials. Missing Chrome fails explicitly without installing packages.
+Per-run output paths and required artifact uploads prevent stale or absent JSON
+from becoming proof.
 
 ## Cockpit over-the-air release gate
 
