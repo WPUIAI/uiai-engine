@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -21,9 +22,15 @@ func TestCommandProviderCodeNeverEntersErrorPaths(t *testing.T) {
 	if err := os.WriteFile(vault, []byte(`{"entries":[]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	script := filepath.Join(dir, "emit.sh")
+	scriptName := "emit.sh"
+	scriptBody := "#!/bin/sh\nprintf '{\"code\":\"413726\",\"expires_in\":25,\"period\":30}\\n'\n"
+	if runtime.GOOS == "windows" {
+		scriptName = "emit.bat"
+		scriptBody = "@echo off\necho {\"code\":\"413726\",\"expires_in\":25,\"period\":30}\n"
+	}
+	script := filepath.Join(dir, scriptName)
 	dummy := "413726"
-	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat <<JSON\n{\"code\": \""+dummy+"\", \"expires_in\": 25, \"period\": 30}\nJSON\n"), 0755); err != nil {
+	if err := os.WriteFile(script, []byte(scriptBody), 0755); err != nil {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{}
@@ -47,8 +54,14 @@ func TestCommandProviderCodeNeverEntersErrorPaths(t *testing.T) {
 		case "bad-command":
 			cfg.TwoFactor.Profiles["bad-command"] = config.TwoFactorProfile{Provider: "command", Command: filepath.Join(dir, "no-such-cmd"), VaultFile: vault}
 		case "empty-code":
-			empty := filepath.Join(dir, "empty.sh")
-			_ = os.WriteFile(empty, []byte("#!/bin/sh\necho '{\"code\": \"\"}'\n"), 0755)
+			emptyName := "empty.sh"
+			emptyBody := "#!/bin/sh\necho '{\"code\": \"\"}'\n"
+			if runtime.GOOS == "windows" {
+				emptyName = "empty.bat"
+				emptyBody = "@echo off\necho {\"code\": \"\"}\n"
+			}
+			empty := filepath.Join(dir, emptyName)
+			_ = os.WriteFile(empty, []byte(emptyBody), 0755)
 			cfg.TwoFactor.Profiles["empty-code"] = config.TwoFactorProfile{Provider: "command", Command: empty, VaultFile: vault}
 		}
 		_, err := svc.Code(context.Background(), Request{Profile: profileName})

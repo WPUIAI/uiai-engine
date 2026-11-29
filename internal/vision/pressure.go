@@ -175,7 +175,7 @@ func (p *Pool) scheduleDrainRestart(reason string) {
 		// an RSS-pressure recycle with zero active pages).
 		if zero {
 			log.Printf("[vision] Recycling Chrome (%s)", reason)
-			if err := p.restartBrowser(); err != nil {
+			if err := p.restartBrowserSafe(); err != nil {
 				log.Printf("[vision] Browser restart after recycle (%s) failed: %v", reason, err)
 			}
 		}
