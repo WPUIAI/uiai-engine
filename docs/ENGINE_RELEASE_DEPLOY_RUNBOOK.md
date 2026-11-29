@@ -27,11 +27,15 @@ On a parent engine tag push, `UIAI Engine Release + OVH Deploy`:
 2. Runs `go test ./...`.
 3. Builds `./cmd/uiai-engine` as `uiai-engine-linux-amd64`.
 4. Embeds version/build time through `-ldflags`.
-5. Creates or updates the GitHub Release with:
+5. Creates GitHub OIDC build-provenance attestations for every release binary and checksum.
+6. Creates or updates the GitHub Release with:
    - `uiai-engine-linux-amd64`
    - `uiai-engine-linux-amd64.sha256`
-6. Deploys the same artifact to the OVH UIAI worker service.
-7. Verifies hash, service health, and local browser smoke on OVH.
+7. Deploys the same artifact to the OVH UIAI worker service.
+8. Verifies hash, service health, and local browser smoke on OVH.
+
+Build, deploy, and publication run on disposable GitHub-hosted runners. The
+persistent OVH Actions runner is not part of this release path.
 
 ## OVH deploy target
 
@@ -53,6 +57,7 @@ Required GitHub secrets:
 
 - `OVH_UIAI_SSH_KEY`
 - `OVH_UIAI_SSH_HOST`
+- `OVH_UIAI_SSH_KNOWN_HOSTS` (pinned host-key line for the configured host)
 
 Optional GitHub secrets:
 

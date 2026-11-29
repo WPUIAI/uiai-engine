@@ -152,6 +152,19 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertNotIn('scripts/next-version.py',source)
         self.assertIn('python3 scripts/verify-uiai-version-surfaces.py "$RELEASE_TAG"',source)
 
+    def test_engine_release_uses_disposable_runners_and_oidc_provenance(self):
+        source=ENGINE.read_text()
+        for job_name in ('build-release', 'deploy-ovh', 'publish-release'):
+            block=source.split(f'  {job_name}:\n',1)[1]
+            block=re.split(r'\n  [a-z0-9-]+:\n',block,maxsplit=1)[0]
+            self.assertIn('runs-on: ubuntu-latest',block)
+        self.assertNotIn('runs-on: [self-hosted, ovh, uiai-engine]',source)
+        self.assertIn('id-token: write',source)
+        self.assertIn('attestations: write',source)
+        self.assertIn('uses: actions/attest-build-provenance@v3',source)
+        self.assertIn('OVH_UIAI_SSH_KNOWN_HOSTS',source)
+        self.assertIn('StrictHostKeyChecking yes',source)
+
     def test_deploy_caller_supplies_an_explicit_idle_target_for_each_named_worker(self):
         scripts=self.root/'scripts';scripts.mkdir()
         stub=scripts/'deploy-engine-ovh.sh'
