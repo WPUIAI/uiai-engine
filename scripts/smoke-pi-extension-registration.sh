@@ -16,7 +16,7 @@ TOOLS_JSON="$(mktemp)"
 trap 'rm -f "$TOOLS_JSON"' EXIT
 uiai_curl_auth -fsS --max-time "$TIMEOUT_SECONDS" "$ENGINE_URL/api/tools/mcp" > "$TOOLS_JSON"
 
-python3 - <<'PY' "$PI_EXT" "$TOOLS_JSON"
+python3 - <<'PY' "$PI_EXT" "$TOOLS_JSON" "$ROOT_DIR/config/agent-adapter-boundaries.json"
 import json
 import re
 import sys
@@ -25,6 +25,8 @@ from pathlib import Path
 pi_ext = Path(sys.argv[1])
 src = pi_ext.read_text()
 mcp_tools = json.loads(Path(sys.argv[2]).read_text()).get("tools", [])
+boundary = json.loads(Path(sys.argv[3]).read_text())
+excluded = set(boundary.get("generic_agent_excluded_tools", {}))
 
 registered_tools = set(re.findall(r"registerTool\s*\(\s*\{[^{}]*?name:\s*\"([^\"]+)\"", src, re.S))
 registered_commands = set(re.findall(r"registerCommand\s*\(\s*\"([^\"]+)\"", src))
@@ -62,7 +64,7 @@ for phrase in ["Run research packet", "Run diagnostics packet", "Run proof packe
 missing_mirrors = []
 for tool in mcp_tools:
     name = tool.get("name")
-    if not name:
+    if not name or name in excluded:
         continue
     candidates = {name, "uiai_" + name}
     if name == "browser_search":
@@ -79,9 +81,16 @@ for tool in mcp_tools:
         missing_mirrors.append(name)
 if missing_mirrors:
     raise SystemExit("Pi extension missing MCP mirrors: " + ", ".join(sorted(missing_mirrors)))
+unexpected_restricted = []
+for name in excluded:
+    candidates = {name, "uiai_" + name}
+    if candidates & registered_tools:
+        unexpected_restricted.append(name)
+if unexpected_restricted:
+    raise SystemExit("Pi restricted tools must remain unregistered: " + ", ".join(sorted(unexpected_restricted)))
 
 if not re.search(r"pi\.registerTool\s*=\s*\(\(definition:\s*any\)", src):
     raise SystemExit("Pi extension missing compact default registerTool wrapper")
 
-print(f"pi extension registration ok: tools={len(registered_tools)} commands={len(registered_commands)} mcp_mirrors={len(mcp_tools)}")
+print(f"pi extension registration ok: tools={len(registered_tools)} commands={len(registered_commands)} mcp_mirrors={len(mcp_tools)-len(excluded)} excluded={len(excluded)}")
 PY

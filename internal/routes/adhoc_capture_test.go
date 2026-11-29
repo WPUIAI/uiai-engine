@@ -41,6 +41,12 @@ func TestAdhocCaptureRegistryEvictsOldestWhenBounded(t *testing.T) {
 	adhocCaptures = make(map[string]*adhocCapture)
 	adhocMu.Unlock()
 	first := registerAdhocCapture([]byte("first"), "png")
+	// Windows can assign the same wall-clock tick to every rapid registration.
+	// Make the fixture's age ordering explicit instead of relying on timer
+	// resolution when asserting which entry capacity eviction removes.
+	adhocMu.Lock()
+	adhocCaptures[first].createdAt = time.Now().Add(-time.Minute)
+	adhocMu.Unlock()
 	// Fill to capacity with newer entries.
 	for i := 0; len(first) > 0 && i < adhocMaxCaptures; i++ {
 		registerAdhocCapture([]byte("bulk"), "png")

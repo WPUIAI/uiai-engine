@@ -3,6 +3,7 @@ import { keyHint } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { Buffer } from "node:buffer";
 import { assertEvidenceDelivery, evidenceRecoveryHint, evidenceScopeHeaders, findNonReadyArtifactDelivery, unsealedAdhocLink } from "./uiai/epwa-contract.mjs";
 import { readEngineResponse } from "./uiai/engine-response.mjs";
 
@@ -138,6 +139,28 @@ async function callEngine(path: string, init?: RequestInit, requiresEvidence = f
 			throw Object.assign(new Error(formatEngineError(data, res.status, path)), { status: res.status });
 		}
 		return data;
+	} finally {
+		clearTimeout(timeout);
+	}
+}
+
+async function callEngineDownload(path: string, asText: boolean): Promise<any> {
+	const controller = new AbortController();
+	const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+	try {
+		const res = await fetch(`${engineUrl()}${path}`, {
+			method: "GET",
+			signal: controller.signal,
+			headers: { ...authHeaders(), ...evidenceScopeHeaders(evidenceRequestScope.getStore()) },
+		});
+		if (!res.ok) {
+			const data = await readEngineResponse(res);
+			throw Object.assign(new Error(formatEngineError(data, res.status, path)), { status: res.status });
+		}
+		const bytes = Buffer.from(await res.arrayBuffer());
+		return asText
+			? { text: bytes.toString("utf8"), bytes: bytes.length }
+			: { content_base64: bytes.toString("base64"), bytes: bytes.length };
 	} finally {
 		clearTimeout(timeout);
 	}
@@ -994,6 +1017,112 @@ export default function uiaiEngineExtension(pi: ExtensionAPI) {
 		async execute(_toolCallId, params) {
 			const { session_id, ...body } = params;
 			return textResult(await post(`/api/session/${session_id}/cookies`, body), { endpoint: "/api/session/{id}/cookies" });
+		},
+	});
+
+	pi.registerTool({
+		name: "uiai_browser_video_frames",
+		label: "UIAI Browser Video Frames",
+		description: "Sample bounded JPEG frames from a video element in an owned UIAI session.",
+		parameters: Type.Object({
+			session_id: Type.String({ description: "UIAI browser session id" }),
+			selector: Type.String({ description: "CSS selector of the video element" }),
+			count: Type.Optional(Type.Number({ description: "Frame count, capped by the engine" })),
+			start_ms: Type.Optional(Type.Number({ description: "Sample range start in milliseconds" })),
+			end_ms: Type.Optional(Type.Number({ description: "Sample range end in milliseconds" })),
+		}),
+		async execute(_toolCallId, params) {
+			const { session_id, ...body } = params;
+			return textResult(await post(`/api/session/${encodeURIComponent(session_id)}/video/frames`, body), { endpoint: "/api/session/{id}/video/frames" });
+		},
+	});
+
+	pi.registerTool({
+		name: "uiai_browser_media_transcript",
+		label: "UIAI Browser Media Transcript",
+		description: "Transcribe a session media element or direct media URL through the configured engine provider.",
+		parameters: Type.Object({
+			session_id: Type.String({ description: "UIAI browser session id" }),
+			selector: Type.Optional(Type.String({ description: "CSS selector of the audio or video element" })),
+			url: Type.Optional(Type.String({ description: "Direct media URL" })),
+		}),
+		async execute(_toolCallId, params) {
+			const { session_id, ...body } = params;
+			return textResult(await post(`/api/session/${encodeURIComponent(session_id)}/media/transcript`, body), { endpoint: "/api/session/{id}/media/transcript" });
+		},
+	});
+
+	pi.registerTool({
+		name: "uiai_browser_media_understand",
+		label: "UIAI Browser Media Understand",
+		description: "Return bounded video frames and a transcript for the same session media.",
+		parameters: Type.Object({
+			session_id: Type.String({ description: "UIAI browser session id" }),
+			selector: Type.Optional(Type.String({ description: "CSS selector of the video element" })),
+			url: Type.Optional(Type.String({ description: "Direct media URL" })),
+			count: Type.Optional(Type.Number({ description: "Frame count, capped by the engine" })),
+		}),
+		async execute(_toolCallId, params) {
+			const { session_id, ...body } = params;
+			return textResult(await post(`/api/session/${encodeURIComponent(session_id)}/media/understand`, body), { endpoint: "/api/session/{id}/media/understand" });
+		},
+	});
+
+	pi.registerTool({
+		name: "uiai_browser_upload",
+		label: "UIAI Browser Upload",
+		description: "Set a page file input from bounded base64 bytes in the session's governed file area; host paths are not accepted.",
+		parameters: Type.Object({
+			session_id: Type.String({ description: "UIAI browser session id" }),
+			selector: Type.String({ description: "CSS selector of input[type=file]" }),
+			filename: Type.String({ description: "Plain file name without a path" }),
+			content_base64: Type.String({ description: "Base64 file bytes, bounded by the engine" }),
+		}),
+		async execute(_toolCallId, params) {
+			const { session_id, ...body } = params;
+			return textResult(withoutScreenshot(await post(`/api/session/${encodeURIComponent(session_id)}/upload`, body)), { endpoint: "/api/session/{id}/upload" });
+		},
+	});
+
+	pi.registerTool({
+		name: "uiai_browser_downloads",
+		label: "UIAI Browser Downloads",
+		description: "List or fetch files from an owned session's governed download directory. Append /text to a PDF name for bounded text.",
+		parameters: Type.Object({
+			session_id: Type.String({ description: "UIAI browser session id" }),
+			name: Type.Optional(Type.String({ description: "File name to fetch; omit to list; append /text for PDF text" })),
+		}),
+		async execute(_toolCallId, params) {
+			const base = `/api/session/${encodeURIComponent(params.session_id)}/downloads`;
+			if (!params.name) {
+				return textResult(await callEngine(base), { endpoint: "/api/session/{id}/downloads" });
+			}
+			const asText = params.name.endsWith("/text");
+			const fileName = asText ? params.name.slice(0, -5) : params.name;
+			const data = await callEngineDownload(`${base}/${encodeURIComponent(fileName)}${asText ? "/text" : ""}`, asText);
+			return textResult({ name: fileName, ...data }, { endpoint: asText ? "/api/session/{id}/downloads/{name}/text" : "/api/session/{id}/downloads/{name}" });
+		},
+	});
+
+	pi.registerTool({
+		name: "uiai_browser_popups",
+		label: "UIAI Browser Popups",
+		description: "List, switch to, or close popup targets owned by this UIAI session.",
+		parameters: Type.Object({
+			session_id: Type.String({ description: "UIAI browser session id" }),
+			action: Type.Optional(Type.String({ description: "list, switch, or close" })),
+			target_id: Type.Optional(Type.String({ description: "Popup target id for switch or close" })),
+		}),
+		async execute(_toolCallId, params) {
+			const action = params.action || "list";
+			const base = `/api/session/${encodeURIComponent(params.session_id)}/popups`;
+			if (action === "list") {
+				return textResult(await callEngine(base), { endpoint: "/api/session/{id}/popups" });
+			}
+			if (action !== "switch" && action !== "close") {
+				throw new Error("uiai_browser_popups action must be list, switch, or close");
+			}
+			return textResult(await post(`${base}/${action}`, { target_id: params.target_id }), { endpoint: `/api/session/{id}/popups/${action}` });
 		},
 	});
 

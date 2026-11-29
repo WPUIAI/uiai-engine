@@ -1,0 +1,21 @@
+{
+  "schema": "uiai.agent_adapter_boundaries.v1",
+  "generic_agent_excluded_tools": {
+    "browser_attach": {
+      "reason": "Attaches to an operator-owned browser profile and inherits authenticated state.",
+      "required_decision": "Explicit operator workflow and per-endpoint feature grant"
+    },
+    "browser_fill_otp": {
+      "reason": "Consumes configured two-factor custody inside a pending authentication challenge.",
+      "required_decision": "Explicit private authentication workflow and two-factor feature grant"
+    },
+    "browser_captcha_solve": {
+      "reason": "Invokes operationally sensitive CAPTCHA and anti-abuse controls.",
+      "required_decision": "Explicit operator workflow and CAPTCHA feature grant"
+    },
+    "browser_proof_publish": {
+      "reason": "Creates a durable externally viewable proof artifact.",
+      "required_decision": "Explicit publication workflow, evidence scope, and publish feature grant"
+    }
+  }
+}
