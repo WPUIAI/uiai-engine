@@ -15,7 +15,7 @@ class QueueGuardTests(unittest.TestCase):
             now=[0]
             def pause(seconds):now[0]+=seconds
             payload={'jobs':[] if status is None else [{'name':module.TARGET,'status':status}]}
-            with self.assertRaisesRegex(RuntimeError,'restore online'):
+            with self.assertRaisesRegex(RuntimeError,'GitHub-hosted runner capacity'):
                 module.await_runner(lambda:payload,timeout=10,clock=lambda:now[0],pause=pause)
             self.assertEqual(now[0],10)
     def test_transition_to_running_succeeds(self):
