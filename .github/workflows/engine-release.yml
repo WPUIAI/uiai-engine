@@ -300,6 +300,7 @@ jobs:
           REMOTE_HOST: uiai-ovh
           REMOTE_USER: ${{ secrets.OVH_UIAI_SSH_USER }}
           REMOTE_PORT: ${{ secrets.OVH_UIAI_SSH_PORT }}
+          REMOTE_STRICT_HOST_KEY_CHECKING: "yes"
           RELEASE_TAG: ${{ needs.build-release.outputs.release_tag }}
           REMOTE_INSTALL_ROOT: ${{ vars.OVH_UIAI_INSTALL_ROOT }}
           REMOTE_SERVICE_NAME: ${{ vars.OVH_UIAI_SERVICE_NAME }}

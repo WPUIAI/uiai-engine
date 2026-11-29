@@ -63,6 +63,9 @@ Required GitHub secrets:
 - `OVH_UIAI_SSH_HOST`
 - `OVH_UIAI_SSH_KNOWN_HOSTS` (pinned host-key line for the configured host)
 
+The release workflow forces strict host-key checking against that pinned file.
+An unknown or changed production host key stops deployment before upload.
+
 Optional GitHub secrets:
 
 - `OVH_UIAI_SSH_USER`

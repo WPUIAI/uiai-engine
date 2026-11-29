@@ -166,6 +166,10 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertIn('uses: actions/attest-build-provenance@v3',source)
         self.assertIn('OVH_UIAI_SSH_KNOWN_HOSTS',source)
         self.assertIn('StrictHostKeyChecking yes',source)
+        self.assertIn('REMOTE_STRICT_HOST_KEY_CHECKING: "yes"',source)
+        deploy=(ROOT/'scripts/deploy-engine-ovh.sh').read_text()
+        self.assertIn('StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING',deploy)
+        self.assertNotIn('StrictHostKeyChecking=accept-new',deploy)
 
     def test_strict_release_preflight_has_a_disposable_exact_ref_lane(self):
         source=ENGINE_QUALIFICATION.read_text()
