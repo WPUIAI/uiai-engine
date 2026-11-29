@@ -40,9 +40,6 @@ persistent OVH Actions runner is not part of this release path.
 Before creating an immutable Engine tag, dispatch `Engine Release Qualification`
 on the exact prepared `main` revision and require its strict preflight to pass.
 That job also uses a disposable GitHub-hosted runner.
-Pull-request runs allow a verified ancestor manifest while still executing the
-strict test/build gates. Manual dispatch on prepared `main` keeps the exact
-HEAD-or-parent manifest requirement before tag creation.
 
 ## OVH deploy target
 
