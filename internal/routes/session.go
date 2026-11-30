@@ -847,6 +847,14 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 				return
 			}
 			sess.BindSecret(body.Value, body.Label)
+			// In-band resolution: a successful bound-secret fill clears a pending
+			// credential_form challenge; the vision layer emits the audit event.
+			// Mirrors the fill_otp/otp_input and captcha auto-solve pattern:
+			// server-side components resolve through the in-process token.
+			// All other challenge classes still require the broker/human path.
+			if challenge := sess.CurrentAuthChallenge(); challenge != nil && challenge.Class == "credential_form" {
+				_ = sess.ResolveAuthChallenge(challenge.ResumeToken)
+		}
 			writeJSON(w, 200, map[string]any{
 				"filled":    true,
 				"label":     body.Label,

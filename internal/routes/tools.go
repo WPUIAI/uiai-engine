@@ -194,7 +194,7 @@ func agentDocsExamples() map[string]any {
 			{"name": "remote_auth", "surface": "env", "command": "export UIAI_ENGINE_URL=https://uiai.example.invalid; export UIAI_API_KEY=REDACTED_API_KEY_VALUE", "related_docs": []string{"docs/REMOTE_AUTH_EXAMPLES.md", "docs/ENDPOINT_AUTH_MATRIX.md"}},
 			{"name": "mcp_refresh", "surface": "shell", "command": "node --check mcp/browser-session-mcp.mjs && scripts/smoke-mcp-tool-routes.sh", "related_docs": []string{"docs/MCP_CACHE_RECONNECT_TROUBLESHOOTING.md"}},
 		},
-		"relevant_tools": []string{"uiai_agent_card", "uiai_tool_search", "uiai_tool_graph", "uiai_health", "source_to_markdown", "uiai_source_to_markdown", "browser_search", "browser_open", "browser_read", "browser_snapshot", "browser_diagnostics", "uiai_2fa_code", "uiai_focusa_packet_compose", "screenshot", "frame_catalog", "frame_render", "browser_video_frames", "browser_media_transcript", "browser_media_understand", "browser_upload", "browser_downloads", "browser_popups", "browser_captcha_solve", "browser_fill_otp", "browser_attach", "browser_proof_publish"},
+		"relevant_tools": []string{"uiai_agent_card", "uiai_tool_search", "uiai_tool_graph", "uiai_health", "source_to_markdown", "uiai_source_to_markdown", "browser_search", "browser_open", "browser_read", "browser_snapshot", "browser_diagnostics", "uiai_2fa_code", "uiai_focusa_packet_compose", "screenshot", "frame_catalog", "frame_render", "browser_video_frames", "browser_media_transcript", "browser_media_understand", "browser_upload", "browser_downloads", "browser_popups", "browser_captcha_solve", "browser_fill_otp", "browser_fill_secret", "browser_attach", "browser_proof_publish"},
 		"auth_classification": map[string]string{
 			"endpoint": "/api/tools/docs",
 			"mode":     "public",
@@ -374,6 +374,7 @@ func toolRelations() map[string][]string {
 		"browser_click":              {"browser_snapshot", "browser_read", "browser_diagnostics", "browser_wait"},
 		"browser_fill":               {"browser_snapshot", "browser_press", "browser_diagnostics", "uiai_2fa_code", "browser_fill_otp"},
 		"browser_fill_otp":           {"browser_snapshot", "browser_press", "browser_click", "browser_diagnostics", "browser_auth_resolve"},
+		"browser_fill_secret":        {"browser_snapshot", "browser_press", "browser_click", "browser_diagnostics", "browser_auth_resolve"},
 		"browser_attach":             {"browser_snapshot", "browser_click", "browser_fill", "browser_diagnostics", "browser_close"},
 		"browser_proof_publish":      {"browser_screenshot", "browser_diagnostics", "browser_close"},
 		"browser_type":               {"browser_snapshot", "browser_fill", "browser_diagnostics"},
@@ -1018,6 +1019,20 @@ func openAITools() []map[string]any {
 					"name":       map[string]string{"type": "string", "description": "Optional account-name filter for vault-backed profiles"},
 				},
 				"required": []string{"session_id", "selector", "profile"},
+			},
+		},
+		{
+			"name":        "browser_fill_secret",
+			"description": "Fill a page's credential field with a caller-supplied secret through the broker-bound secret path: the value travels only in this call, is bound as an injected secret (#81) so every later textual channel (snapshot, read, eval, diagnostics, errors) shows [secret] instead, and the response carries metadata only. Admitted while a session holds a pending credential_form auth challenge; a successful fill clears it in-band so the subsequent submit action proceeds. Useful queries: secret, password, credential, login fill, bound secret.",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"session_id": map[string]string{"type": "string", "description": "Session ID from browser_open"},
+					"selector":   map[string]string{"type": "string", "description": "CSS selector or @ref of the credential input"},
+					"value":      map[string]string{"type": "string", "description": "Secret value; bound and redacted after fill, never echoed"},
+					"label":      map[string]string{"type": "string", "description": "Optional label for the bound secret in audit"},
+				},
+				"required": []string{"session_id", "selector", "value"},
 			},
 		},
 		{

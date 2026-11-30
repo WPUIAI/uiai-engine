@@ -69,6 +69,11 @@ func (s *Session) DetectAuthChallengeContext(caller context.Context) (*AuthChall
 	}
 	result, err := page.Context(ctx).Eval(`() => {
 		const url = location.href || '';
+		const routePath = (location.pathname || '') + (location.search || '');
+		// Route matching uses path+query only: hash fragments are client-side
+		// routes (#/login), never OIDC redirects. Testing the full href
+		// parked every hash-routed login page as oidc_redirect with no
+		// possible autonomous release.
 		const text = (document.body?.innerText || '').toLowerCase();
 		// Native rendered-visibility checks cover hidden/transparent ancestors and all matches.
 		// Unsupported visibility inspection throws, preserving fail-closed action admission.
@@ -81,7 +86,7 @@ func (s *Session) DetectAuthChallengeContext(caller context.Context) (*AuthChall
 		else if (has('input[autocomplete="one-time-code"], input[name*="otp" i], input[id*="otp" i], input[name*="2fa" i], input[id*="2fa" i], input[name*="totp" i], input[id*="totp" i]')) cls = 'otp_input';
 		else if (text.includes('this browser or app may not be secure') || (text.includes('may not be secure') && text.includes('try using a different browser'))) cls = 'provider_browser_rejected';
 		else if (text.includes('3-d secure') || text.includes('3ds') || text.includes('strong customer authentication')) cls = 'payment_sca';
-		else if (/[?&/](oauth|authorize|authorization|login)([/?=&]|$)/i.test(url)) cls = 'oidc_redirect';
+		else if (/[?&/](oauth|authorize|authorization|login)([/?=&]|$)/i.test(routePath)) cls = 'oidc_redirect';
 		return JSON.stringify({class: cls, url_hint: url.split('#')[0].split('?')[0]});
 	}`)
 	if err != nil {
