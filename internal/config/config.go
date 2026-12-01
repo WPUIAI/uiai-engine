@@ -27,6 +27,15 @@ type Config struct {
 	Search           SearchConfig           `yaml:"search"`
 	Session          SessionConfig          `yaml:"session"`
 	Attach           AttachConfig           `yaml:"attach"`
+	PrivateAuth      PrivateAuthConfig      `yaml:"private_auth"`
+}
+
+// PrivateAuthConfig enables the narrow private submit/reconcile broker. It is
+// off by default. Approvals are supplied by the trusted operator, never by page
+// content or a caller's self-asserted request body. The file contains no secrets.
+type PrivateAuthConfig struct {
+	Enabled       bool   `yaml:"enabled"`
+	ApprovalsFile string `yaml:"approvals_file"`
 }
 
 // AttachConfig carries the #143 CDP-attach allow-list. Attaching is disabled
