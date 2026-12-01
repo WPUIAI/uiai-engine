@@ -72,6 +72,18 @@ func (b *boundSecrets) scrub(text string) string {
 	return text
 }
 
+func (b *boundSecrets) contains(value string) bool {
+	if b == nil || value == "" {
+		return false
+	}
+	for _, bound := range b.values {
+		if value == bound {
+			return true
+		}
+	}
+	return false
+}
+
 // BindSecret registers an injected credential value for this session; every
 // textual output channel replaces its exact occurrences with [secret].
 func (s *Session) BindSecret(value, label string) {
