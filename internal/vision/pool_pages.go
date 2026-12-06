@@ -13,7 +13,7 @@ const poolPageCreateTimeout = 5 * time.Second
 
 // newPoolPage creates one independently disposable storage partition. The
 // creation budget must not become a deadline on the page's eventual lifetime.
-func newPoolPage(browser *rod.Browser) (*rod.Page, error) {
+func newPoolPage(browser *rod.Browser, stealth StealthOptions) (*rod.Page, error) {
 	if browser == nil {
 		return nil, fmt.Errorf("browser unavailable for isolated page")
 	}
@@ -24,7 +24,7 @@ func newPoolPage(browser *rod.Browser) (*rod.Page, error) {
 	}
 	completed := make(chan result)
 	go func() {
-		page, err := createPoolPage(browser.Context(ctx))
+		page, err := createPoolPage(browser.Context(ctx), stealth)
 		select {
 		case completed <- result{page, err}:
 		case <-ctx.Done():
@@ -50,7 +50,7 @@ func newPoolPage(browser *rod.Browser) (*rod.Page, error) {
 	}
 }
 
-func createPoolPage(browser *rod.Browser) (*rod.Page, error) {
+func createPoolPage(browser *rod.Browser, stealth StealthOptions) (*rod.Page, error) {
 	isolated, err := browser.Incognito()
 	if err != nil {
 		return nil, fmt.Errorf("create pool storage context: %w", err)
@@ -59,6 +59,20 @@ func createPoolPage(browser *rod.Browser) (*rod.Page, error) {
 	if err != nil {
 		_ = isolated.Context(context.Background()).Timeout(2 * time.Second).Close()
 		return nil, fmt.Errorf("create isolated pool page: %w", err)
+	}
+	if stealth.Enabled() {
+		if js := stealth.StealthEvalJS(); js != "" {
+			if _, err := page.Context(context.Background()).Timeout(3 * time.Second).EvalOnNewDocument(js); err != nil {
+				_ = isolated.Context(context.Background()).Timeout(2 * time.Second).Close()
+				return nil, fmt.Errorf("apply stealth patch: %w", err)
+			}
+		}
+		if ua := stealth.PickUserAgent(); ua != "" {
+			if err := page.Context(context.Background()).Timeout(3 * time.Second).SetUserAgent(&proto.NetworkSetUserAgentOverride{UserAgent: ua}); err != nil {
+				_ = isolated.Context(context.Background()).Timeout(2 * time.Second).Close()
+				return nil, fmt.Errorf("apply stealth user agent: %w", err)
+			}
+		}
 	}
 	return page, nil
 }

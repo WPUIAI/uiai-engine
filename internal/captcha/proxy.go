@@ -1,11 +1,11 @@
 package captcha
 
 import (
-	"github.com/WPUIAI/uiai-engine/internal/events"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/WPUIAI/uiai-engine/internal/events"
 	"io"
 	"log"
 	"net"
@@ -615,23 +615,18 @@ func (pb *ProxiedBrowser) OpenPage(targetURL string, width, height int, stealth 
 		return nil, fmt.Errorf("viewport: %w", err)
 	}
 
-	// Anti-detection
-	if stealth.PatchWebdriver {
-		ua := ""
-		if stealth.RandomUserAgent && len(stealth.UserAgents) > 0 {
-			ua = stealth.UserAgents[secureIntn(len(stealth.UserAgents))]
-		}
-		stealthJS := `
-			Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-			Object.defineProperty(navigator, 'languages', {get: () => ['en-US', 'en']});
-			Object.defineProperty(navigator, 'plugins', {get: () => [1,2,3,4,5]});
-			window.chrome = {runtime: {}, loadTimes: function(){}, csi: function(){}};
-			delete navigator.__proto__.webdriver;
-		`
-		page.MustEvalOnNewDocument(stealthJS)
-		if ua != "" {
-			page.MustSetUserAgent(&proto.NetworkSetUserAgentOverride{UserAgent: ua})
-		}
+	// Anti-detection — shared with the ordinary session pool via
+	// vision.StealthOptions so the solver and pool pages patch identically.
+	vo := vision.StealthOptions{
+		PatchWebdriver:  stealth.PatchWebdriver,
+		RandomUserAgent: stealth.RandomUserAgent,
+		UserAgents:      stealth.UserAgents,
+	}
+	if js := vo.StealthEvalJS(); js != "" {
+		page.MustEvalOnNewDocument(js)
+	}
+	if ua := vo.PickUserAgent(); ua != "" {
+		page.MustSetUserAgent(&proto.NetworkSetUserAgentOverride{UserAgent: ua})
 	}
 
 	if err := page.Timeout(25 * time.Second).Navigate(targetURL); err != nil {

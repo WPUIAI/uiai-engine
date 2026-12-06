@@ -57,6 +57,8 @@ type Pool struct {
 	idleTimer *time.Timer
 	keepAlive bool
 	active    int // number of pages currently checked out
+	// Stealth anti-detection applied to every pooled page (zero = off).
+	stealth StealthOptions
 	// Screenshot cache: avoids redundant Chrome renders
 	cache *screenshotCache
 	// Request queue: graceful degradation under load
@@ -109,6 +111,10 @@ type PoolConfig struct {
 	MaxPages         int
 	AllowPrivateURLs bool // when true, disables SSRF private-IP blocking (for local dev/staging)
 	KeepAlive        bool // C-010-06: never idle-shutdown; prelaunch for warm first-action
+	// Stealth, when enabled, patches every pooled page with the
+	// anti-detection fingerprint so sign-in/challenge pages see a
+	// non-automation environment. Zero value = plain pool behavior.
+	Stealth StealthOptions
 }
 
 func NewPool(maxPages int) (*Pool, error) {
@@ -132,6 +138,7 @@ func NewPoolWithConfig(cfg PoolConfig) (*Pool, error) {
 		cache:            newScreenshotCache(DefaultCacheTTL, DefaultCacheMaxSize),
 		queueMax:         MaxQueueDepth,
 		blockPrivateURLs: !cfg.AllowPrivateURLs,
+		stealth:          cfg.Stealth,
 	}
 
 	// Lazy launch: Chrome is NOT started here. It starts on first getPage().
@@ -328,7 +335,7 @@ drained:
 	for i := 0; i < warmCount; i++ {
 		warmDone := make(chan *rod.Page, 1)
 		go func() {
-			page, err := newPoolPage(browser)
+			page, err := newPoolPage(browser, p.stealth)
 			if err != nil {
 				warmDone <- nil
 				return
@@ -569,7 +576,7 @@ func (p *Pool) getPagePrio(interactive bool) (*rod.Page, error) {
 	}
 
 	if p.created < p.maxPages {
-		page, err := newPoolPage(p.browser)
+		page, err := newPoolPage(p.browser, p.stealth)
 		if err != nil {
 			// Browser connection might be dead
 			if strings.Contains(err.Error(), "closed") || strings.Contains(err.Error(), "EOF") {
@@ -578,7 +585,7 @@ func (p *Pool) getPagePrio(interactive bool) (*rod.Page, error) {
 					p.mu.Unlock()
 					return nil, fmt.Errorf("browser restart failed: %w", restartErr)
 				}
-				page, err = newPoolPage(p.browser)
+				page, err = newPoolPage(p.browser, p.stealth)
 				if err != nil {
 					p.mu.Unlock()
 					return nil, fmt.Errorf("page create failed after restart: %w", err)
@@ -693,7 +700,7 @@ func (p *Pool) releasePage(page *rod.Page) {
 	p.mu.Lock()
 	browser := p.browser
 	p.mu.Unlock()
-	replacement, err := newPoolPage(browser)
+	replacement, err := newPoolPage(browser, p.stealth)
 	if err != nil {
 		log.Printf("[vision] isolated page replenishment failed: %v", err)
 		p.mu.Lock()

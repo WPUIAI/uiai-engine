@@ -79,6 +79,77 @@ func New(cfg *config.Config) *Engine {
 	limiter := ratelimit.New(cfg)
 	usage := storage.NewUsageStore(cfg.Storage.DataDir, cfg.Storage.UsageFile)
 
+	// Captcha solver — uses AI provider + session API. Built before the
+	// vision pool so the pool can inherit the stealth fingerprint patch.
+	captchaCfg := captchaPkg.DefaultCaptchaConfig()
+	// Merge proxy config from config.yaml
+	captchaCfg.Proxy.Enabled = cfg.Captcha.Proxy.Enabled
+	captchaCfg.Proxy.LocalIPs = cfg.Captcha.Proxy.LocalIPs
+	captchaCfg.Proxy.Proxies = cfg.Captcha.Proxy.Proxies
+	if cfg.Captcha.Proxy.Strategy != "" {
+		captchaCfg.Proxy.Strategy = cfg.Captcha.Proxy.Strategy
+	}
+	if cfg.Captcha.Proxy.MaxConcurrentPerIP > 0 {
+		captchaCfg.Proxy.MaxConcurrentPerIP = cfg.Captcha.Proxy.MaxConcurrentPerIP
+	}
+	if cfg.Captcha.Proxy.CooldownMinutes > 0 {
+		captchaCfg.Proxy.CooldownMinutes = cfg.Captcha.Proxy.CooldownMinutes
+	}
+	if cfg.Captcha.Proxy.HealthFile != "" {
+		captchaCfg.Proxy.HealthFile = cfg.Captcha.Proxy.HealthFile
+	}
+	if cfg.Captcha.Proxy.HealthProbeURL != "" {
+		captchaCfg.Proxy.HealthProbeURL = cfg.Captcha.Proxy.HealthProbeURL
+	}
+	if cfg.Captcha.Proxy.HealthProbeSeconds > 0 {
+		captchaCfg.Proxy.HealthProbeSeconds = cfg.Captcha.Proxy.HealthProbeSeconds
+	}
+	if cfg.Captcha.Proxy.MaxRetries > 0 {
+		captchaCfg.Proxy.MaxRetries = cfg.Captcha.Proxy.MaxRetries
+	}
+	// #298: apply captcha.stats from config.yaml (previously parsed but never
+	// applied) and default the log file into storage.data_dir instead of a
+	// hard-coded /var/log path, so a fresh start on any OS writes only inside
+	// its data directory unless the operator sets an explicit log_file.
+	if cfg.Captcha.Stats != nil {
+		if v, ok := cfg.Captcha.Stats["enabled"].(bool); ok {
+			captchaCfg.Stats.Enabled = v
+		}
+		if v, ok := cfg.Captcha.Stats["log_file"].(string); ok && v != "" {
+			captchaCfg.Stats.LogFile = v
+		}
+	}
+	if captchaCfg.Stats.LogFile == "" {
+		captchaCfg.Stats.LogFile = filepath.Join(cfg.Storage.DataDir, "captcha-stats.jsonl")
+	}
+	if cfg.Captcha.DefaultProvider != "" {
+		captchaCfg.DefaultProvider = cfg.Captcha.DefaultProvider
+	}
+	if cfg.Captcha.DefaultModel != "" {
+		captchaCfg.DefaultModel = cfg.Captcha.DefaultModel
+	}
+	// Merge stealth config from config.yaml.
+	if v, ok := cfg.Captcha.Stealth["patch_webdriver"].(bool); ok {
+		captchaCfg.Stealth.PatchWebdriver = v
+	}
+	if v, ok := cfg.Captcha.Stealth["random_user_agent"].(bool); ok {
+		captchaCfg.Stealth.RandomUserAgent = v
+	}
+	if v, ok := cfg.Captcha.Stealth["apply_to_sessions"].(bool); ok {
+		captchaCfg.Stealth.ApplyToSessions = v
+	}
+	if v, ok := cfg.Captcha.Stealth["user_agents"].([]any); ok {
+		captchaCfg.Stealth.UserAgents = nil
+		for _, ua := range v {
+			if s, ok := ua.(string); ok && s != "" {
+				captchaCfg.Stealth.UserAgents = append(captchaCfg.Stealth.UserAgents, s)
+			}
+		}
+	}
+	// Pool-session stealth — explicit opt-in via captcha.stealth.apply_to_sessions.
+	poolStealth := vision.StealthFromYAML(cfg.Captcha.Stealth)
+	captchaSolver := captchaPkg.NewSolver(aiProvider, captchaCfg)
+
 	// Vision pool (Rod/Chromium) — optional, degrades gracefully.
 	// vision.browsers > 1 starts independent Chromium processes inside this worker.
 	var visionPool vision.PoolSource
@@ -98,6 +169,7 @@ func New(cfg *config.Config) *Engine {
 			p, err := vision.NewPoolWithConfig(vision.PoolConfig{
 				MaxPages:         pages,
 				AllowPrivateURLs: cfg.Vision.AllowPrivateURLs,
+				Stealth:          poolStealth,
 			})
 			if err != nil {
 				log.Printf("[vision] WARNING: Pool init failed: %v (screenshot/share will return 503)", err)
@@ -107,7 +179,7 @@ func New(cfg *config.Config) *Engine {
 		} else {
 			cfgs := make([]vision.PoolConfig, 0, browsers)
 			for i := 0; i < browsers; i++ {
-				cfgs = append(cfgs, vision.PoolConfig{MaxPages: pages, AllowPrivateURLs: cfg.Vision.AllowPrivateURLs})
+				cfgs = append(cfgs, vision.PoolConfig{MaxPages: pages, AllowPrivateURLs: cfg.Vision.AllowPrivateURLs, Stealth: poolStealth})
 			}
 			mp, err := vision.NewMultiPool(cfgs)
 			if err != nil {
@@ -184,56 +256,6 @@ func New(cfg *config.Config) *Engine {
 		// diff closes orphan targets and reaps dead sessions (#45).
 		sessionMgr.StartReconciler(30 * time.Second)
 	}
-
-	// Captcha solver — uses AI provider + session API
-	captchaCfg := captchaPkg.DefaultCaptchaConfig()
-	// Merge proxy config from config.yaml
-	captchaCfg.Proxy.Enabled = cfg.Captcha.Proxy.Enabled
-	captchaCfg.Proxy.LocalIPs = cfg.Captcha.Proxy.LocalIPs
-	captchaCfg.Proxy.Proxies = cfg.Captcha.Proxy.Proxies
-	if cfg.Captcha.Proxy.Strategy != "" {
-		captchaCfg.Proxy.Strategy = cfg.Captcha.Proxy.Strategy
-	}
-	if cfg.Captcha.Proxy.MaxConcurrentPerIP > 0 {
-		captchaCfg.Proxy.MaxConcurrentPerIP = cfg.Captcha.Proxy.MaxConcurrentPerIP
-	}
-	if cfg.Captcha.Proxy.CooldownMinutes > 0 {
-		captchaCfg.Proxy.CooldownMinutes = cfg.Captcha.Proxy.CooldownMinutes
-	}
-	if cfg.Captcha.Proxy.HealthFile != "" {
-		captchaCfg.Proxy.HealthFile = cfg.Captcha.Proxy.HealthFile
-	}
-	if cfg.Captcha.Proxy.HealthProbeURL != "" {
-		captchaCfg.Proxy.HealthProbeURL = cfg.Captcha.Proxy.HealthProbeURL
-	}
-	if cfg.Captcha.Proxy.HealthProbeSeconds > 0 {
-		captchaCfg.Proxy.HealthProbeSeconds = cfg.Captcha.Proxy.HealthProbeSeconds
-	}
-	if cfg.Captcha.Proxy.MaxRetries > 0 {
-		captchaCfg.Proxy.MaxRetries = cfg.Captcha.Proxy.MaxRetries
-	}
-	// #298: apply captcha.stats from config.yaml (previously parsed but never
-	// applied) and default the log file into storage.data_dir instead of a
-	// hard-coded /var/log path, so a fresh start on any OS writes only inside
-	// its data directory unless the operator sets an explicit log_file.
-	if cfg.Captcha.Stats != nil {
-		if v, ok := cfg.Captcha.Stats["enabled"].(bool); ok {
-			captchaCfg.Stats.Enabled = v
-		}
-		if v, ok := cfg.Captcha.Stats["log_file"].(string); ok && v != "" {
-			captchaCfg.Stats.LogFile = v
-		}
-	}
-	if captchaCfg.Stats.LogFile == "" {
-		captchaCfg.Stats.LogFile = filepath.Join(cfg.Storage.DataDir, "captcha-stats.jsonl")
-	}
-	if cfg.Captcha.DefaultProvider != "" {
-		captchaCfg.DefaultProvider = cfg.Captcha.DefaultProvider
-	}
-	if cfg.Captcha.DefaultModel != "" {
-		captchaCfg.DefaultModel = cfg.Captcha.DefaultModel
-	}
-	captchaSolver := captchaPkg.NewSolver(aiProvider, captchaCfg)
 
 	presenter := desktop.NewPresenter(func(sessionID string) bool {
 		if sessionMgr == nil {
