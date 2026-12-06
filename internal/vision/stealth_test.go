@@ -39,10 +39,69 @@ func TestStealthEvalJS(t *testing.T) {
 		t.Fatalf("disabled options must not emit JS, got %q", js)
 	}
 	js := (StealthOptions{PatchWebdriver: true}).StealthEvalJS()
-	for _, want := range []string{"webdriver", "languages", "plugins", "window.chrome"} {
+	// #87 required surfaces: automation scrub, plugins/mimeTypes, chrome,
+	// locale, permissions, WebGL, WebRTC, hardware/dimension, canvas noise.
+	for _, want := range []string{
+		"webdriver", "languages", "plugins", "mimeTypes", "window.chrome",
+		"chrome.csi", "chrome.app", "Permissions", "language",
+		"37445", "37446", "UNMASKED_VENDOR_WEBGL",
+		"RTCPeerConnection", "hardwareConcurrency", "deviceMemory", "outerWidth",
+		"getImageData", "toDataURL",
+	} {
 		if !strings.Contains(js, want) {
-			t.Fatalf("stealth JS missing %q", want)
+			t.Fatalf("stealth JS missing surface %q", want)
 		}
+	}
+	// Realistic plugins must not be bare numbers (a detectable headless tell).
+	if strings.Contains(js, "get: () => [1,2,3,4,5]") {
+		t.Fatalf("stealth JS still emits the bare-number plugins tell")
+	}
+}
+
+func TestStealthIdentitySeedDeterministic(t *testing.T) {
+	a := (StealthOptions{PatchWebdriver: true, IdentitySeed: 4242}).StealthEvalJS()
+	b := (StealthOptions{PatchWebdriver: true, IdentitySeed: 4242}).StealthEvalJS()
+	if a != b {
+		t.Fatalf("same identity seed must produce identical JS")
+	}
+	if !strings.Contains(a, "4242") {
+		t.Fatalf("identity seed not embedded in JS: %q", a[:80])
+	}
+	c := (StealthOptions{PatchWebdriver: true, IdentitySeed: 7777}).StealthEvalJS()
+	if strings.Contains(c, "4242") {
+		t.Fatalf("different identity seed must not reuse another seed")
+	}
+}
+
+func TestStealthAppliesTo(t *testing.T) {
+	// Disabled never applies.
+	if (StealthOptions{}).AppliesTo("https://x.example") {
+		t.Fatalf("disabled stealth must not apply")
+	}
+	// Empty allowlist (opt-in only) applies everywhere.
+	if !(StealthOptions{PatchWebdriver: true}).AppliesTo("https://x.example") {
+		t.Fatalf("empty allowlist must apply to all opted-in sessions")
+	}
+	st := StealthOptions{PatchWebdriver: true, AuthorizedTargets: []string{"https://vault.bitwarden.com", "https://github.com"}}
+	if !st.AppliesTo("https://vault.bitwarden.com/some/path") {
+		t.Fatalf("allowlisted origin must apply")
+	}
+	if st.AppliesTo("https://evil.example/") {
+		t.Fatalf("non-allowlisted origin must NOT apply (guardrail)")
+	}
+}
+
+func TestStealthAuthorizedTargetsFromYAML(t *testing.T) {
+	st := StealthFromYAML(map[string]any{
+		"apply_to_sessions":  true,
+		"authorized_targets": []any{"https://github.com"},
+		"identity_seed":      123,
+	})
+	if len(st.AuthorizedTargets) != 1 || st.AuthorizedTargets[0] != "https://github.com" {
+		t.Fatalf("authorized_targets not parsed: %+v", st.AuthorizedTargets)
+	}
+	if st.IdentitySeed != 123 {
+		t.Fatalf("identity_seed not parsed: %+v", st.IdentitySeed)
 	}
 }
 

@@ -2,11 +2,14 @@ package vision
 
 import (
 	"crypto/rand"
+	"fmt"
 	"math/big"
+	"strings"
 )
 
 // defaultPoolUserAgents is the desktop UA pool used when random_user_agent is
-// on and no explicit list is configured.
+// on and no explicit list is configured. Kept coherent with the client-hint
+// major so the JS-visible UA, HTTP UA, and (best-effort) UA-CH all agree.
 var defaultPoolUserAgents = []string{
 	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
 	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
@@ -23,25 +26,197 @@ type StealthOptions struct {
 	PatchWebdriver  bool
 	RandomUserAgent bool
 	UserAgents      []string
+
+	// AuthorizedTargets is an origin-prefix allowlist. When non-empty, stealth
+	// patching applies only to a page whose origin starts with one of these
+	// prefixes; when empty, it applies to every opted-in session (the
+	// deployment already gates opt-in via apply_to_sessions).
+	AuthorizedTargets []string
+
+	// IdentitySeed makes per-identity noise (canvas) deterministic within a
+	// session identity and distinct across identities.
+	IdentitySeed uint64
 }
 
 func (s StealthOptions) Enabled() bool { return s.PatchWebdriver }
 
+// AppliesTo reports whether stealth should patch a page at the given origin
+// (e.g. "https://vault.bitwarden.com"). An empty allowlist applies to all.
+func (s StealthOptions) AppliesTo(origin string) bool {
+	if !s.Enabled() {
+		return false
+	}
+	if len(s.AuthorizedTargets) == 0 {
+		return true
+	}
+	for _, p := range s.AuthorizedTargets {
+		if p != "" && strings.HasPrefix(origin, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // StealthEvalJS returns the document-level anti-detection script applied via
-// Page.EvalOnNewDocument. It hides the automation fingerprint that challenge
-// widgets (Cloudflare Turnstile, reCAPTCHA) probe at page load.
+// Page.EvalOnNewDocument. It implements the #87 stealth surfaces:
+//
+//   - automation-signal scrub (webdriver, chrome.csi/dcObj/runtime/app,
+//     realistic plugins/mimeTypes, Permissions.query consistency)
+//   - canvas noise (deterministic per-identity seeded perturbation)
+//   - WebGL vendor/renderer spoof (ANGLE-consistent strings)
+//   - locale/language bundle
+//   - WebRTC leak prevention
+//   - hardware/dimension coherence
+//
+// No JS template literals are used so the Go raw-string stays literal-safe.
 func (s StealthOptions) StealthEvalJS() string {
 	if !s.Enabled() {
 		return ""
 	}
-	return `
-		Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-		Object.defineProperty(navigator, 'languages', {get: () => ['en-US', 'en']});
-		Object.defineProperty(navigator, 'plugins', {get: () => [1,2,3,4,5]});
-		window.chrome = {runtime: {}, loadTimes: function(){}, csi: function(){}};
-		delete navigator.__proto__.webdriver;
-	`
+	return strings.ReplaceAll(stealthEvalJSBody, "__STEALTH_SEED__", fmt.Sprintf("%d", s.IdentitySeed))
 }
+
+const stealthEvalJSBody = `
+(() => {
+  const SEED = __STEALTH_SEED__;
+  const safe = (fn) => { try { fn(); } catch (e) {} };
+  // LCG deterministic PRNG seeded per-identity.
+  let s = (SEED || 0x9E3779B9) >>> 0;
+  const rnd = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+
+  // 1. automation-signal scrub: navigator.webdriver
+  safe(() => {
+    try { delete Navigator.prototype.webdriver; } catch (e) {}
+    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+  });
+
+  // 2. chrome objects (runtime/app/csi/loadTimes)
+  safe(() => {
+    if (!window.chrome) window.chrome = {};
+    window.chrome.runtime = window.chrome.runtime || {
+      connect: function () {}, sendMessage: function () {},
+      onMessage: { addListener: function () {}, removeListener: function () {} },
+    };
+    if (!window.chrome.app) window.chrome.app = {
+      isInstalled: false,
+      InstallState: { DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed' },
+      RunningState: { CANNOT_RUN: 'cannot_run', READY_TO_RUN: 'ready_to_run', RUNNING: 'running' },
+    };
+    if (typeof window.chrome.csi !== 'function') window.chrome.csi = function () { return {}; };
+    if (typeof window.chrome.loadTimes !== 'function') window.chrome.loadTimes = function () { return {}; };
+    if (typeof window.chrome.appIsInstalled !== 'function') window.chrome.appIsInstalled = function () { return false; };
+  });
+
+  // 3. realistic plugins + mimeTypes (not bare numbers)
+  safe(() => {
+    const mkPlugin = (name, filename, desc, mime, suffix) => {
+      const mt = { type: mime, suffixes: suffix, description: desc, enabledPlugin: null };
+      const p = { name: name, filename: filename, description: desc, length: 1, 0: mt };
+      p.item = function (i) { return this[i]; };
+      p.namedItem = function (n) { return mt; };
+      mt.enabledPlugin = p;
+      return p;
+    };
+    const plugins = [
+      mkPlugin('Chrome PDF Plugin', 'chrome_pdf.pdf', 'Portable Document Format', 'application/pdf', 'pdf'),
+      mkPlugin('Chrome PDF Viewer', 'internal-pdf-viewer.pdf', 'Portable Document Format', 'application/pdf', 'pdf'),
+      mkPlugin('Native Client', 'internal-nacl.clrn', 'Portable Document Format', 'application/x-nacl', 'nexe'),
+    ];
+    const mimes = [
+      { type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format' },
+      { type: 'application/x-nacl', suffixes: 'nexe', description: 'Native Client Executable' },
+    ];
+    Object.defineProperty(navigator, 'plugins', { get: () => plugins });
+    Object.defineProperty(navigator, 'mimeTypes', { get: () => mimes });
+  });
+
+  // 4. locale/language bundle
+  safe(() => {
+    Object.defineProperty(navigator, 'language', { get: () => 'en-US' });
+    Object.defineProperty(navigator, 'userLanguage', { get: () => 'en-US' });
+    Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
+  });
+
+  // 5. Permissions.query consistency (notifications resolves to Notification.permission)
+  safe(() => {
+    if (window.Permissions && Permissions.prototype && Permissions.prototype.query) {
+      const orig = Permissions.prototype.query;
+      Permissions.prototype.query = function (params) {
+        if (params && params.name === 'notifications' && window.Notification) {
+          return Promise.resolve({ state: Notification.permission });
+        }
+        return orig.call(this, params);
+      };
+    }
+  });
+
+  // 6. WebGL vendor/renderer (ANGLE-consistent, no headless/llvmpipe)
+  safe(() => {
+    const patchGL = (proto) => {
+      if (!proto || !proto.getParameter) return;
+      const orig = proto.getParameter;
+      proto.getParameter = function (p) {
+        if (p === 37445) return 'Google Inc. (Intel)'; // UNMASKED_VENDOR_WEBGL
+        if (p === 37446) return 'ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)'; // UNMASKED_RENDERER_WEBGL
+        return orig.call(this, p);
+      };
+    };
+    patchGL(window.WebGLRenderingContext && WebGLRenderingContext.prototype);
+    patchGL(window.WebGL2RenderingContext && WebGL2RenderingContext.prototype);
+  });
+
+  // 7. WebRTC leak prevention
+  safe(() => {
+    try { delete window.RTCPeerConnection; } catch (e) {}
+    try { delete window.webkitRTCPeerConnection; } catch (e) {}
+    try { delete window.RTCIceCandidate; } catch (e) {}
+  });
+
+  // 8. hardware + dimension coherence
+  safe(() => {
+    Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 8 });
+    Object.defineProperty(navigator, 'deviceMemory', { get: () => 8 });
+    Object.defineProperty(window, 'outerWidth', { get: () => window.innerWidth });
+    Object.defineProperty(window, 'outerHeight', { get: () => window.innerHeight + 85 });
+    Object.defineProperty(screen, 'colorDepth', { get: () => 24 });
+  });
+
+  // 9. canvas noise (deterministic per-identity seeded perturbation of raw pixels)
+  safe(() => {
+    const c2d = window.CanvasRenderingContext2D;
+    if (c2d && c2d.prototype && c2d.prototype.getImageData) {
+      const origGI = c2d.prototype.getImageData;
+      c2d.prototype.getImageData = function () {
+        const img = origGI.apply(this, arguments);
+        const d = img.data;
+        for (let i = 0; i < d.length; i += 28) {
+          const r = rnd() < 0.5 ? -1 : 1;
+          d[i] = Math.max(0, Math.min(255, d[i] + r));
+        }
+        return img;
+      };
+      const origTD = HTMLCanvasElement.prototype.toDataURL;
+      HTMLCanvasElement.prototype.toDataURL = function (type) {
+        try {
+          const ctx = this.getContext('2d');
+          if (ctx && this.width > 0 && this.height > 0) {
+            const img = origGI.call(ctx, 0, 0, this.width, this.height);
+            for (let i = 0; i < img.data.length; i += 28) {
+              const r = rnd() < 0.5 ? -1 : 1;
+              img.data[i] = Math.max(0, Math.min(255, img.data[i] + r));
+            }
+            ctx.putImageData(img, 0, 0);
+            const out = origTD.call(this, type);
+            const restore = origGI.call(ctx, 0, 0, this.width, this.height);
+            return out; // canvas left with noise; callers that need pixels re-render
+          }
+          return origTD.call(this, type);
+        } catch (e) { return origTD.call(this, type); }
+      };
+    }
+  });
+})();
+`
 
 // PickUserAgent returns a random desktop UA from the configured list (or ""
 // when randomization is off). Uses crypto/rand so the fingerprint is not
@@ -76,6 +251,11 @@ func StealthFromYAML(m map[string]any) StealthOptions {
 	if v, ok := m["random_user_agent"].(bool); ok {
 		st.RandomUserAgent = v
 	}
+	if v, ok := m["identity_seed"].(int); ok {
+		st.IdentitySeed = uint64(v)
+	} else if v, ok := m["identity_seed"].(float64); ok {
+		st.IdentitySeed = uint64(v)
+	}
 	if v, ok := m["user_agents"].([]any); ok {
 		st.UserAgents = nil
 		for _, ua := range v {
@@ -86,6 +266,13 @@ func StealthFromYAML(m map[string]any) StealthOptions {
 	}
 	if len(st.UserAgents) == 0 {
 		st.UserAgents = defaultPoolUserAgents
+	}
+	if v, ok := m["authorized_targets"].([]any); ok {
+		for _, t := range v {
+			if s, ok := t.(string); ok && s != "" {
+				st.AuthorizedTargets = append(st.AuthorizedTargets, s)
+			}
+		}
 	}
 	return st
 }
