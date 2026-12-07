@@ -160,24 +160,29 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 			}
 			challenge := sess.CancelAuthChallenge()
 			if challenge != nil {
-				sm.Close(sess.ID)
+				_ = sm.CloseCancelledAuth(sess.ID)
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"cancelled": challenge != nil})
+			response := map[string]any{"cancelled": challenge != nil}
+			if receipt, ok := sm.ClosedReceipt(sess.ID); ok {
+				response["receipt"] = receipt
+			}
+			writeJSON(w, http.StatusOK, response)
 		})
 
 		// Close session — idempotent: closing an already-reaped/closed session
 		// is a success (#45/#73 contract; operators must not need to distinguish).
 		r.Delete("/", func(w http.ResponseWriter, req *http.Request) {
 			id := chi.URLParam(req, "sessionID")
-			if err := sm.Close(id); err != nil {
-				if errors.Is(err, vision.ErrSessionNotFound) {
-					writeJSON(w, 200, map[string]string{"status": "already_closed", "id": id})
-					return
-				}
+			err := sm.Close(id)
+			if err != nil && !errors.Is(err, vision.ErrSessionNotFound) {
 				writeJSON(w, 500, map[string]string{"error": err.Error()})
 				return
 			}
-			writeJSON(w, 200, map[string]string{"status": "closed", "id": id})
+			if receipt, ok := sm.ClosedReceipt(id); ok {
+				writeJSON(w, http.StatusOK, receipt)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"status": "already_closed", "id": id})
 		})
 
 		// Screenshot — instant re-snap of current state
@@ -854,7 +859,7 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 			// All other challenge classes still require the broker/human path.
 			if challenge := sess.CurrentAuthChallenge(); challenge != nil && challenge.Class == "credential_form" {
 				_ = sess.ResolveAuthChallenge(challenge.ResumeToken)
-		}
+			}
 			writeJSON(w, 200, map[string]any{
 				"filled":    true,
 				"label":     body.Label,
@@ -1079,8 +1084,17 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 		// compatibility transport for existing Pi/MCP/CLI clients. Both use one
 		// read and evidence-delivery implementation.
 		readHandler := func(w http.ResponseWriter, req *http.Request) {
-			sess, ok := sm.Get(chi.URLParam(req, "sessionID"))
+			id := chi.URLParam(req, "sessionID")
+			sess, ok := sm.Get(id)
 			if !ok {
+				if receipt, known := sm.ClosedReceipt(id); known {
+					writeJSON(w, http.StatusGone, struct {
+						Code  string `json:"code"`
+						Error string `json:"error"`
+						vision.SessionCloseReceipt
+					}{"session_reaped", receipt.RetryHint, receipt})
+					return
+				}
 				writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
 				return
 			}
