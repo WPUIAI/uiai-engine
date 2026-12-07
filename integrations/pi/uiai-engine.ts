@@ -885,6 +885,16 @@ export default function uiaiEngineExtension(pi: ExtensionAPI) {
 	});
 
 	pi.registerTool({
+		name: "uiai_browser_fill_secret",
+		label: "UIAI Browser Fill Secret",
+		description: "Fill a credential field with a caller-supplied secret through the broker-bound secret path: the value is bound and redacted after fill (later channels show [secret]) and is never echoed. Resolves a pending credential_form auth challenge in-band so the subsequent submit proceeds.",
+		parameters: Type.Object({ session_id: Type.String({ description: "UIAI browser session id" }), selector: Type.String({ description: "CSS selector, @ref, text=..., text/..., or role=...;name=..." }), value: Type.String({ description: "Secret value; bound and redacted after fill, never echoed" }), label: Type.Optional(Type.String({ description: "Optional label for the bound secret in audit" })) }),
+		async execute(_toolCallId, params) {
+			return textResult(withoutScreenshot(await post(`/api/session/${params.session_id}/fill_secret`, { selector: params.selector, value: params.value, label: params.label })), { endpoint: "/api/session/{id}/fill_secret" });
+		},
+	});
+
+	pi.registerTool({
 		name: "uiai_browser_select",
 		label: "UIAI Browser Select",
 		description: "Select dropdown option values or visible text by selector or @ref.",

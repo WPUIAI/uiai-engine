@@ -493,6 +493,12 @@ async function toolsCall(name, args) {
       body = { selector: args.selector, text: args.text, auto_wait_ms: args.auto_wait_ms };
       break;
 
+    case "browser_fill_secret":
+      url = `${ENGINE}/api/session/${args.session_id}/fill_secret`;
+      method = "POST";
+      body = { selector: args.selector, value: args.value, label: args.label };
+      break;
+
     case "browser_select":
       url = `${ENGINE}/api/session/${args.session_id}/select`;
       method = "POST";
