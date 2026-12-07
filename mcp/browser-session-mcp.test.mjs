@@ -231,6 +231,12 @@ test("MCP auth tools are discoverable, route exactly, fail closed, and redact se
       }));
       return;
     }
+    if (new URL(req.url, "http://fixture.test").pathname.endsWith("/read")) {
+      res.statusCode = 410;
+      res.end(JSON.stringify({ code: "session_reaped", reaped: true, reason: "authentication_cancelled",
+        reaped_at: "2026-01-01T01:00:00Z", private_secret: "do-not-forward" }));
+      return;
+    }
     if (req.url.endsWith("/auth/cancel")) {
       res.end(JSON.stringify({
         cancelled: true,
@@ -285,6 +291,7 @@ test("MCP auth tools are discoverable, route exactly, fail closed, and redact se
     name: "browser_auth_cancel", arguments: { session_id: "session/auth fixture" },
   } });
   assert.equal(cancelled.result.isError, undefined);
+
   assert.deepEqual(calls.at(-1), {
     method: "POST",
     url: "/api/session/session%2Fauth%20fixture/auth/cancel",
@@ -293,4 +300,12 @@ test("MCP auth tools are discoverable, route exactly, fail closed, and redact se
   const cancelledText = cancelled.result.content[0].text;
   assert.match(cancelledText, /"cancelled": true/);
   assert.doesNotMatch(cancelledText, /resume_cancel|cancel-secret|resume_token|credential/);
+  const reaped = await callMcp(child, { jsonrpc: "2.0", id: 34, method: "tools/call", params: {
+    name: "browser_read", arguments: { session_id: "session/auth fixture" },
+  } });
+  assert.equal(reaped.result.isError, true);
+  assert.equal(reaped.result.structuredContent.code, "session_reaped");
+  assert.equal(reaped.result.structuredContent.reason, "authentication_cancelled");
+  assert.match(reaped.result.structuredContent.retry_hint, /Open a new browser session/);
+  assert.doesNotMatch(JSON.stringify(reaped.result), /do-not-forward/);
 });

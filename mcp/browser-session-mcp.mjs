@@ -628,6 +628,16 @@ async function toolsCall(name, args) {
   }
 
   if (!res.ok) {
+    if (name === "browser_read" && res.status === 410 && data?.code === "session_reaped" && data.reaped === true) {
+      const receipt = {
+        code: "session_reaped",
+        reaped: true,
+        reason: data.reason,
+        reaped_at: data.reaped_at,
+        retry_hint: "Open a new browser session and observe the page before continuing.",
+      };
+      return { content: [{ type: "text", text: JSON.stringify(receipt) }], structuredContent: receipt, isError: true };
+    }
     return {
       content: [{ type: "text", text: `Error ${res.status}: ${formatError(data)}` }],
       isError: true,

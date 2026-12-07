@@ -122,7 +122,6 @@ type Session struct {
 
 	page              *rod.Page
 	pool              PoolSource
-	timer             *time.Timer
 	idleTTL           time.Duration
 	mu                sync.Mutex
 	refs              map[string]SnapshotRef // @ref → CSS selector, populated by Snapshot()
@@ -146,10 +145,17 @@ type Session struct {
 // SessionManager manages persistent browser sessions.
 // Spec 104: authority-bearing singleton eliminated — sessions are indexed by (scope, id) and MaxSessions is enforced per-scope with a global cap.
 type SessionManager struct {
-	mu         sync.RWMutex
-	sessions   map[string]*Session // id → Session (Scope inside)
-	pool       PoolSource
-	reconciler *Reconciler
+	mu                sync.RWMutex
+	sessions          map[string]*Session // id → Session (Scope inside)
+	pool              PoolSource
+	reconciler        *Reconciler
+	idleSweepRunning  bool                     // guarded by mu
+	idleSweepStop     chan struct{}            // guarded by mu
+	idleSweepDone     chan struct{}            // guarded by mu
+	idleSweepDisabled bool                     // guarded by mu
+	targetTransitions sync.RWMutex             // prevents orphan checks during target admission or release
+	closedReceipts    [256]SessionCloseReceipt // bounded to the most recent closes
+	closedReceiptNext int
 	// #303: lifetime and caps are operator config, not compile-time destiny;
 	// defaults preserve the historic contract (MaxSessions, globalMaxSessions,
 	// SessionTTL).
@@ -374,6 +380,8 @@ func (sm *SessionManager) openOnceScoped(url string, width, height int, scope Sc
 // page acquisition and release; sessions keep full lifecycle (TTL, caps,
 // diagnostics) regardless of origin.
 func (sm *SessionManager) openOnceWithSource(source PoolSource, url string, width, height int, scope ScopeRef) (*Session, *SnapResult, error) {
+	sm.targetTransitions.RLock()
+	defer sm.targetTransitions.RUnlock()
 	page, err := source.GetPage()
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get page: %w", err)
@@ -403,12 +411,14 @@ func (sm *SessionManager) openOnceWithSource(source PoolSource, url string, widt
 	sess.Title = safePageTitle(page)
 	sess.NavCount = 1
 	sess.idleTTL = sm.limits.IdleTTL
-	sess.timer = time.AfterFunc(sm.limits.IdleTTL, func() {
-		sm.expireSession(sess.ID)
-	})
-
 	sm.mu.Lock()
 	sm.sessions[sess.ID] = sess
+	if !sm.idleSweepRunning && !sm.idleSweepDisabled {
+		sm.idleSweepRunning = true
+		sm.idleSweepStop = make(chan struct{})
+		sm.idleSweepDone = make(chan struct{})
+		go sm.sweepIdleSessions(sm.idleSweepStop, sm.idleSweepDone)
+	}
 	sm.mu.Unlock()
 
 	snap, err := sess.Screenshot("jpeg", 80)
@@ -547,16 +557,17 @@ func (sm *SessionManager) CountForScope(scope ScopeRef) int {
 var ErrSessionNotFound = fmt.Errorf("session not found")
 
 func (sm *SessionManager) expireSession(id string) {
-	// An already-dispatched callback may run after Stop or Reset. Recheck the
-	// lease under the same lock as activity/auth changes before detaching it.
-	sm.closeSession(id, true)
+	// Recheck the lease under the same lock as activity/auth changes before detaching it.
+	sm.closeSession(id, true, "idle_timeout")
 }
 
 func (sm *SessionManager) Close(id string) error {
-	return sm.closeSession(id, false)
+	return sm.closeSession(id, false, "closed_by_request")
 }
 
-func (sm *SessionManager) closeSession(id string, idleOnly bool) error {
+func (sm *SessionManager) closeSession(id string, idleOnly bool, reason string) error {
+	sm.targetTransitions.RLock()
+	defer sm.targetTransitions.RUnlock()
 	sm.mu.RLock()
 	sess, ok := sm.sessions[id]
 	sm.mu.RUnlock()
@@ -572,21 +583,20 @@ func (sm *SessionManager) closeSession(id string, idleOnly bool) error {
 		sm.mu.Unlock()
 		return ErrSessionNotFound
 	}
-	idleTTL := sess.idleTTL
-	if idleTTL <= 0 {
-		idleTTL = SessionTTL
-	}
+	idleTTL := sess.idleTimeout()
 	if idleOnly && (sess.authChallenge != nil || time.Since(sess.LastUsed) < idleTTL) {
 		sm.mu.Unlock()
 		return nil
 	}
 	delete(sm.sessions, id)
+	sm.closedReceipts[sm.closedReceiptNext] = SessionCloseReceipt{
+		ID: id, Status: "closed", Reason: reason, Reaped: true, ReapedAt: time.Now().UTC(),
+		Evidence: "removed_from_session_registry", RetryHint: "Open a new browser session and observe the page before continuing.",
+	}
+	sm.closedReceiptNext = (sm.closedReceiptNext + 1) % len(sm.closedReceipts)
 	sm.mu.Unlock()
 	if idleOnly {
 		log.Printf("[session] %s expired after %s idle", id, idleTTL)
-	}
-	if sess.timer != nil {
-		sess.timer.Stop()
 	}
 	if sess.diagnosticsCancel != nil {
 		sess.diagnosticsCancel()
@@ -671,13 +681,13 @@ func (s *Session) PageTargetID() string {
 func (s *Session) touch() {
 	s.LastUsed = time.Now()
 	s.SnapCount++
-	if s.timer != nil && s.authChallenge == nil {
-		idleTTL := s.idleTTL
-		if idleTTL <= 0 {
-			idleTTL = SessionTTL
-		}
-		s.timer.Reset(idleTTL)
+}
+
+func (s *Session) idleTimeout() time.Duration {
+	if s.idleTTL > 0 {
+		return s.idleTTL
 	}
+	return SessionTTL
 }
 
 // Screenshot takes an instant screenshot of the current page state.
