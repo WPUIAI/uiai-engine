@@ -244,13 +244,17 @@ func New(cfg *config.Config) *Engine {
 	if visionPool != nil {
 		// #303: idle lifetime and concurrency caps come from config (zero
 		// values keep the built-in defaults) instead of compile-time constants.
+		downloadsRoot := cfg.Storage.DataDir
+		if runtimeDir := os.Getenv("RUNTIME_DIRECTORY"); runtimeDir != "" {
+			// Downloads are session data, not durable evidence. Keep them in
+			// worker-owned temporary storage when supervised by systemd.
+			downloadsRoot = runtimeDir
+		}
 		sessionMgr = vision.NewSessionManagerWithPoolsOptions(visionPool, vision.SessionLimits{
-			IdleTTL:     time.Duration(cfg.Session.IdleTTLMinutes) * time.Minute,
-			MaxPerScope: cfg.Session.MaxPerScope,
-			MaxGlobal:   cfg.Session.MaxGlobal,
-			// #301 downloads: session download directories root at the
-			// configured storage data dir; empty keeps the OS temp fallback.
-			DownloadsRoot: cfg.Storage.DataDir,
+			IdleTTL:       time.Duration(cfg.Session.IdleTTLMinutes) * time.Minute,
+			MaxPerScope:   cfg.Session.MaxPerScope,
+			MaxGlobal:     cfg.Session.MaxGlobal,
+			DownloadsRoot: downloadsRoot,
 		})
 		// Spec 76 pillar 3 — self-healing lifecycle: periodic registry↔CDP
 		// diff closes orphan targets and reaps dead sessions (#45).
@@ -646,6 +650,7 @@ func (e *Engine) Run() error {
 		// Close browser sessions first (returns pages to pool)
 		if e.sessions != nil {
 			log.Printf("Closing browser sessions...")
+			e.sessions.StopIdleSweep()
 			e.sessions.CloseAll()
 		}
 		// Close vision pool (kills Chrome) before server shutdown

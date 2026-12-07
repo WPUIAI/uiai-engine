@@ -31,6 +31,12 @@ OOMScoreAdjust=300
 # Graceful shutdown: SIGTERM drain, then SIGKILL if needed.
 KillSignal=SIGTERM
 TimeoutStopSec=15
+KillMode=control-group
+# Per-unit temporary state: systemd removes the worker's directory even when
+# the engine dies before Chrome can clean up; never share this path across workers.
+RuntimeDirectory=%N
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=no
 
 # File descriptor + core dump limits.
 LimitNOFILE=4096

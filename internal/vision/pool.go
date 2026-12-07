@@ -211,7 +211,9 @@ drained:
 	// Each launch owns a private profile: PID-only names collide when one
 	// engine uses MultiPool, and Chromium's SingletonLock silently removes
 	// the second pool's capacity through acquisition failover.
-	profileDir, err := os.MkdirTemp("", fmt.Sprintf("uiai-engine-chromium-%d-", os.Getpid()))
+	// Only the profile belongs in systemd's runtime directory. Rod starts
+	// a helper from the normal temporary directory, and /run may be noexec.
+	profileDir, err := os.MkdirTemp(os.Getenv("RUNTIME_DIRECTORY"), fmt.Sprintf("uiai-engine-chromium-%d-", os.Getpid()))
 	if err != nil {
 		return fmt.Errorf("create private browser profile: %w", err)
 	}

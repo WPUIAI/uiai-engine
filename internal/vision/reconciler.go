@@ -128,6 +128,11 @@ func (r *Reconciler) ReconcileOnce() {
 	if !ok {
 		return // pool cannot enumerate targets (e.g. tests with fakes)
 	}
+	// Admission and release span both Chrome and the registry. Defer this
+	// pass rather than classify a page in either transition as abandoned.
+	if !r.sm.targetTransitions.TryLock() {
+		return
+	}
 	targets := ts.PageTargets()
 
 	live := make(map[string]bool, len(targets))
@@ -156,6 +161,7 @@ func (r *Reconciler) ReconcileOnce() {
 		closed++
 	}
 	atomic.AddUint64(&r.leakedTotal, uint64(closed))
+	r.sm.targetTransitions.Unlock()
 
 	// Dead sessions: registered but their target no longer exists. The page
 	// died underneath us (browser restart race, crash); reap the record so
