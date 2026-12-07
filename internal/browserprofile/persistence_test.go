@@ -33,11 +33,11 @@ func TestExplicitProfileDirectoryRetainedAcrossRuntimeRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile := ResolvedProfile{ID: "persistent-fixture", Profile: Profile{
-		Engine: EngineSystemChromium,
+		Engine:   EngineSystemChromium,
 		Headless: boolPtr(true),
-		Launch: LaunchConfig{ExecutablePath: binary, UserDataDir: dir, Persistent: true},
+		Launch:   LaunchConfig{ExecutablePath: binary, UserDataDir: dir, Persistent: true},
 		Identity: IdentityConfig{Viewport: Viewport{Width: 800, Height: 600, DeviceScaleFactor: 1}},
-		Storage: StorageConfig{CookieMode: "persistent", CacheMode: "persistent", LocalStorageMode: "persistent", ExclusiveLock: true},
+		Storage:  StorageConfig{CookieMode: "persistent", CacheMode: "persistent", LocalStorageMode: "persistent", ExclusiveLock: true},
 	}}
 	r, err := Launch(context.Background(), profile)
 	if err != nil {

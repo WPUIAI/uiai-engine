@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-
-
 // TestSessionPressDispatchesKeydown exercises the full engine session path
 // (SessionManager.Open → Session.Press) — the same path the HTTP route uses.
 func TestSessionPressDispatchesKeydown(t *testing.T) {

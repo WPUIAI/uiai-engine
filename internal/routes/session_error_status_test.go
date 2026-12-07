@@ -21,9 +21,9 @@ func TestWriteSessionErrorCallerInputClassesIs4xx(t *testing.T) {
 		{"unknown_key", 400},
 		{"url_not_allowed", 400},
 		{"session_capacity", 429},
-		{"timeout", 500},              // server-side condition stays 5xx
-		{"screenshot_failed", 500},    // server-side condition stays 5xx
-		{"page_unavailable", 500},     // server-side condition stays 5xx
+		{"timeout", 500},           // server-side condition stays 5xx
+		{"screenshot_failed", 500}, // server-side condition stays 5xx
+		{"page_unavailable", 500},  // server-side condition stays 5xx
 	}
 	for _, c := range cases {
 		w := httptest.NewRecorder()

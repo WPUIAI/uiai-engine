@@ -56,14 +56,14 @@ func main() {
 	writeJSON(map[string]any{
 		"selection": selection,
 		"profile": map[string]any{
-			"id": resolved.ID,
-			"mode": resolved.Mode,
+			"id":     resolved.ID,
+			"mode":   resolved.Mode,
 			"engine": resolved.Engine,
 			"digest": resolved.Digest,
 		},
 		"runtime": map[string]any{
-			"pid": runtime.PID,
-			"url": *targetURL,
+			"pid":   runtime.PID,
+			"url":   *targetURL,
 			"title": title,
 		},
 	})

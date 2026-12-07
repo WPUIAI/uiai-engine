@@ -56,7 +56,7 @@ type Pool struct {
 	keepAlive bool
 	// Stealth anti-detection applied to every pooled page (zero = off).
 	stealth StealthOptions
-	active    int // number of pages currently checked out
+	active  int // number of pages currently checked out
 	// Launch settings resolved once per pool from config/env.
 	launchSettings poolLaunchSettings
 	// Screenshot cache: avoids redundant Chrome renders

@@ -36,7 +36,6 @@ func acquirePageWithTimeout(t *testing.T, p *Pool, d time.Duration) *rod.Page {
 	}
 }
 
-
 // TestPressDispatchesKeydown isolates rod keyboard dispatch through the
 // engine's pool/session path: if Press works, the page-level keydown listener
 // must see the event. (Regression harness for the #225/#226 turn.)
@@ -55,7 +54,7 @@ func TestPressDispatchesKeydown(t *testing.T) {
 	if err := page.Timeout(20 * time.Second).Navigate("https://example.com"); err != nil {
 		t.Fatalf("nav: %v", err)
 	}
-	page.Timeout(4 * time.Second).WaitDOMStable(150*time.Millisecond, 0.1)
+	page.Timeout(4*time.Second).WaitDOMStable(150*time.Millisecond, 0.1)
 
 	if _, err := page.Eval(`() => { window.__k=[]; document.addEventListener('keydown', e => window.__k.push(e.key)); return 'ok' }`); err != nil {
 		t.Fatalf("listener: %v", err)
