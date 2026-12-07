@@ -24,17 +24,16 @@ func TestAuthChallengeOrdinaryJSONOmitsResumeToken(t *testing.T) {
 }
 
 func TestAuthChallengeLeasePausesUntilResolution(t *testing.T) {
-	expired := make(chan struct{}, 1)
-	sess := &Session{ID: "sess-auth", ActorRef: "actor-1", timer: time.AfterFunc(10*time.Millisecond, func() { expired <- struct{}{} })}
+	manager, sess := idleExpiryFixture()
+	sess.ActorRef = "actor-1"
 	before := events.LatestSeq()
 	challenge := sess.raiseAuthChallenge("credential_form", "https://example.test/login")
 	if challenge.ResumeToken == "" || sess.LeaseState() != LeaseAwaitingAuth {
 		t.Fatalf("challenge did not enter awaiting-auth state: %#v", challenge)
 	}
-	select {
-	case <-expired:
-		t.Fatal("session timer expired while authentication challenge was pending")
-	case <-time.After(25 * time.Millisecond):
+	manager.expireSession(sess.ID)
+	if _, ok := manager.Get(sess.ID); !ok {
+		t.Fatal("idle sweep expired a pending authentication challenge")
 	}
 	if err := sess.ResolveAuthChallenge("wrong"); err == nil {
 		t.Fatal("invalid resume token unexpectedly resolved challenge")

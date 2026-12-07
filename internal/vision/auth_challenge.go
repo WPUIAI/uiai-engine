@@ -116,9 +116,6 @@ func (s *Session) raiseAuthChallenge(class, urlHint string) *AuthChallenge {
 	}
 	challenge := &AuthChallenge{Class: class, URLHint: urlHint, SessionID: s.ID, ActorRef: s.ActorRef, ResumeToken: "resume_" + uuid.NewString(), DetectedAt: time.Now().UTC()}
 	s.authChallenge = challenge
-	if s.timer != nil {
-		s.timer.Stop()
-	}
 	actor := s.ActorRef
 	copy := *challenge
 	s.mu.Unlock()
@@ -141,9 +138,6 @@ func (s *Session) ResolveAuthChallenge(resumeToken string) error {
 	challenge := *s.authChallenge
 	s.authChallenge = nil
 	s.LastUsed = time.Now()
-	if s.timer != nil {
-		s.timer.Reset(SessionTTL)
-	}
 	actor := s.ActorRef
 	s.mu.Unlock()
 	events.Emit("auth_challenge_resolved", map[string]any{"session_id": s.ID, "actor": actor}, nil, map[string]any{"type": "auth_challenge_resolved", "class": challenge.Class, "session_id": s.ID, "actor": actor})
