@@ -23,11 +23,14 @@
  */
 
 import { createInterface } from "readline";
+import { readFileSync } from "node:fs";
 import { evidenceScopeHeaders, assertEvidenceDelivery, unsealedAdhocLink } from "./epwa-contract.mjs";
 import { readEngineResponse } from "../integrations/pi/uiai/engine-response.mjs";
 
 const ENGINE = (process.env.UIAI_ENGINE_URL || "http://localhost:7456").replace(/\/$/, "");
 const REQUEST_TIMEOUT_MS = Number(process.env.UIAI_MCP_TIMEOUT_MS || 60000);
+const ADAPTER_BOUNDARIES = JSON.parse(readFileSync(new URL("../config/agent-adapter-boundaries.json", import.meta.url), "utf8"));
+const GENERIC_AGENT_EXCLUDED_TOOLS = new Set(Object.keys(ADAPTER_BOUNDARIES.generic_agent_excluded_tools || {}));
 
 
 function authHeaders() {
@@ -284,7 +287,9 @@ const BRIDGE_CORE_TOOLS = [
 ];
 
 function mergeTools(engineTools) {
-  const merged = Array.isArray(engineTools) ? [...engineTools] : [];
+  const merged = Array.isArray(engineTools)
+    ? engineTools.filter((tool) => tool && !GENERIC_AGENT_EXCLUDED_TOOLS.has(tool.name))
+    : [];
   const names = new Set(merged.map((tool) => tool && tool.name).filter(Boolean));
   for (const tool of BRIDGE_CORE_TOOLS) {
     if (!names.has(tool.name)) merged.unshift(tool);
@@ -535,6 +540,56 @@ async function toolsCall(name, args) {
       body = { action: args.action, name: args.name, value: args.value, domain: args.domain };
       break;
 
+    case "browser_video_frames":
+      url = `${ENGINE}/api/session/${encodeURIComponent(args.session_id)}/video/frames`;
+      method = "POST";
+      body = { selector: args.selector, count: args.count, start_ms: args.start_ms, end_ms: args.end_ms };
+      break;
+
+    case "browser_media_transcript":
+      url = `${ENGINE}/api/session/${encodeURIComponent(args.session_id)}/media/transcript`;
+      method = "POST";
+      body = { selector: args.selector, url: args.url };
+      break;
+
+    case "browser_media_understand":
+      url = `${ENGINE}/api/session/${encodeURIComponent(args.session_id)}/media/understand`;
+      method = "POST";
+      body = { selector: args.selector, url: args.url, count: args.count };
+      break;
+
+    case "browser_upload":
+      url = `${ENGINE}/api/session/${encodeURIComponent(args.session_id)}/upload`;
+      method = "POST";
+      body = { selector: args.selector, filename: args.filename, content_base64: args.content_base64 };
+      break;
+
+    case "browser_downloads": {
+      const rawName = typeof args.name === "string" ? args.name : "";
+      const asText = rawName.endsWith("/text");
+      const fileName = asText ? rawName.slice(0, -5) : rawName;
+      url = fileName
+        ? `${ENGINE}/api/session/${encodeURIComponent(args.session_id)}/downloads/${encodeURIComponent(fileName)}${asText ? "/text" : ""}`
+        : `${ENGINE}/api/session/${encodeURIComponent(args.session_id)}/downloads`;
+      method = "GET";
+      break;
+    }
+
+    case "browser_popups": {
+      const action = args.action || "list";
+      if (action === "list") {
+        url = `${ENGINE}/api/session/${encodeURIComponent(args.session_id)}/popups`;
+        method = "GET";
+      } else if (action === "switch" || action === "close") {
+        url = `${ENGINE}/api/session/${encodeURIComponent(args.session_id)}/popups/${action}`;
+        method = "POST";
+        body = { target_id: args.target_id };
+      } else {
+        throw new Error("browser_popups action must be list, switch, or close");
+      }
+      break;
+    }
+
     case "browser_dom":
       url = `${ENGINE}/api/session/${args.session_id}/dom`;
       method = "GET";
@@ -606,6 +661,37 @@ async function toolsCall(name, args) {
   // #299: a caller that attempted no scope gets the unsealed ad hoc capture as
   // a delivered work result; a scoped call can never downgrade into it.
   const scopeAttempted = Boolean(args && args.focusa_scope && Object.keys(args.focusa_scope).length > 0);
+
+  if (name === "browser_downloads" && args.name) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      const res = await fetch(url, { ...fetchOpts, signal: controller.signal, headers: { ...authHeaders(), ...fetchOpts.headers } });
+      if (!res.ok) {
+        const raw = await res.text();
+        let failure;
+        try { failure = JSON.parse(raw); } catch { failure = { error: raw || "download request failed" }; }
+        return {
+          content: [{ type: "text", text: `Error ${res.status}: ${formatError(failure)}` }],
+          isError: true,
+        };
+      }
+      const bytes = Buffer.from(await res.arrayBuffer());
+      const asText = String(args.name).endsWith("/text");
+      const fileName = asText ? String(args.name).slice(0, -5) : String(args.name);
+      const payload = asText
+        ? { name: fileName, text: bytes.toString("utf8"), bytes: bytes.length }
+        : { name: fileName, content_base64: bytes.toString("base64"), bytes: bytes.length };
+      return { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }] };
+    } catch (err) {
+      return {
+        content: [{ type: "text", text: `UIAI request failed: ${err.message}` }],
+        isError: true,
+      };
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
 
   let res, data;
   try {

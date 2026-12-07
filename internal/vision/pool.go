@@ -9,12 +9,10 @@ import (
 	"math"
 	"net/url"
 	"os"
-	"os/exec"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/go-rod/rod"
@@ -56,9 +54,11 @@ type Pool struct {
 	// Lazy launch: Chrome starts on first request, auto-kills after IdleTimeout
 	idleTimer *time.Timer
 	keepAlive bool
-	active    int // number of pages currently checked out
 	// Stealth anti-detection applied to every pooled page (zero = off).
 	stealth StealthOptions
+	active    int // number of pages currently checked out
+	// Launch settings resolved once per pool from config/env.
+	launchSettings poolLaunchSettings
 	// Screenshot cache: avoids redundant Chrome renders
 	cache *screenshotCache
 	// Request queue: graceful degradation under load
@@ -109,8 +109,11 @@ type ScreenshotResult struct {
 // PoolConfig controls pool behavior. Zero values use safe defaults.
 type PoolConfig struct {
 	MaxPages         int
-	AllowPrivateURLs bool // when true, disables SSRF private-IP blocking (for local dev/staging)
-	KeepAlive        bool // C-010-06: never idle-shutdown; prelaunch for warm first-action
+	AllowPrivateURLs bool   // when true, disables SSRF private-IP blocking (for local dev/staging)
+	KeepAlive        bool   // C-010-06: never idle-shutdown; prelaunch for warm first-action
+	Headless         *bool  // nil preserves the existing headless default
+	WindowSize       string // optional actual Chromium window dimensions, WIDTH,HEIGHT
+	Locale           string // optional Chromium UI locale
 	// Stealth, when enabled, patches every pooled page with the
 	// anti-detection fingerprint so sign-in/challenge pages see a
 	// non-automation environment. Zero value = plain pool behavior.
@@ -130,7 +133,12 @@ func NewPoolWithConfig(cfg PoolConfig) (*Pool, error) {
 		cfg.KeepAlive = true
 	}
 
+	settings, err := resolvePoolLaunchSettings(cfg)
+	if err != nil {
+		return nil, err
+	}
 	p := &Pool{
+		launchSettings:   settings,
 		keepAlive:        cfg.KeepAlive,
 		pages:            make(chan *rod.Page, cfg.MaxPages),
 		maxPages:         cfg.MaxPages,
@@ -217,8 +225,7 @@ drained:
 	if err != nil {
 		return fmt.Errorf("create private browser profile: %w", err)
 	}
-	l := launcher.New().
-		Headless(true).
+	l := p.launchSettings.apply(launcher.New()).
 		UserDataDir(profileDir).
 		// Flags NOT in Rod defaults — add explicitly
 		Set("disable-gpu").
@@ -315,7 +322,7 @@ drained:
 		// correlate the typed browser_launch_failed refusal with real state.
 		log.Printf("[vision] browser launch timed out after %s (pid=%d, profile_dir=%s); killing half-launched browser", LaunchTimeout, pid, profileDir)
 		if pid > 0 {
-			exec.Command("kill", "-9", fmt.Sprintf("%d", pid)).Run() // #nosec G204 -- managed launcher PID
+			killManagedProcess(pid)
 		}
 		l.Cleanup()
 		return ErrLaunchTimeout
@@ -382,18 +389,7 @@ func (p *Pool) tryLockWithin(d time.Duration) bool {
 }
 
 func (p *Pool) isBrowserAlive() bool {
-	if p.browserPID <= 0 {
-		return false
-	}
-	proc, err := os.FindProcess(p.browserPID)
-	if err != nil {
-		return false
-	}
-	// On Unix, FindProcess always succeeds. Send signal 0 to check.
-	if err := proc.Signal(os.Signal(syscall.Signal(0))); err != nil {
-		return false
-	}
-	return true
+	return managedProcessAlive(p.browserPID)
 }
 
 // IsBrowserAlive reports whether this pool's browser process is running.
@@ -412,7 +408,7 @@ func (p *Pool) MarkFailure() {
 	p.mu.Unlock()
 	if fc >= 3 {
 		go func() {
-			if err := p.restartBrowser(); err != nil {
+			if err := p.restartBrowserSafe(); err != nil {
 				log.Printf("[vision] MarkFailure auto-restart failed: %v", err)
 			}
 		}()
@@ -467,7 +463,7 @@ func (p *Pool) restartBrowser() error {
 
 	// Kill any orphan chrome processes from this launcher
 	if p.browserPID > 0 {
-		exec.Command("kill", "-9", fmt.Sprintf("%d", p.browserPID)).Run() // #nosec G204 -- browserPID is captured from managed browser process.
+		killManagedProcess(p.browserPID)
 		time.Sleep(500 * time.Millisecond)
 	}
 
@@ -492,6 +488,15 @@ func (p *Pool) restartBrowser() error {
 	p.mu.Unlock()
 
 	return p.launchBrowser()
+}
+
+// restartBrowserSafe serializes restarts without holding p.mu. restartBrowser
+// drains the page channel under p.mu, so callers must never invoke it while
+// holding that mutex.
+func (p *Pool) restartBrowserSafe() error {
+	p.launchMu.Lock()
+	defer p.launchMu.Unlock()
+	return p.restartBrowser()
 }
 
 // LaunchTimeout bounds browser launch + CDP connect + pre-warm. Without it a
@@ -566,32 +571,27 @@ func (p *Pool) getPagePrio(interactive bool) (*rod.Page, error) {
 	default:
 	}
 
-	p.mu.Lock()
-
-	// Check browser health before creating page
+	// Check browser health before creating page. A restart drains the page
+	// channel under p.mu, so it must happen before the capacity lock below.
 	if !p.isBrowserAlive() {
 		log.Printf("[vision] Browser dead, restarting")
-		if err := p.restartBrowser(); err != nil {
-			p.mu.Unlock()
+		if err := p.restartBrowserSafe(); err != nil {
 			return nil, fmt.Errorf("browser restart failed: %w", err)
 		}
 	}
 
+	p.mu.Lock()
 	if p.created < p.maxPages {
 		page, err := newPoolPage(p.browser, p.stealth)
 		if err != nil {
 			// Browser connection might be dead
 			if strings.Contains(err.Error(), "closed") || strings.Contains(err.Error(), "EOF") {
 				log.Printf("[vision] Browser connection lost, restarting")
-				if restartErr := p.restartBrowser(); restartErr != nil {
-					p.mu.Unlock()
+				p.mu.Unlock()
+				if restartErr := p.restartBrowserSafe(); restartErr != nil {
 					return nil, fmt.Errorf("browser restart failed: %w", restartErr)
 				}
-				page, err = newPoolPage(p.browser, p.stealth)
-				if err != nil {
-					p.mu.Unlock()
-					return nil, fmt.Errorf("page create failed after restart: %w", err)
-				}
+				return p.getPagePrio(interactive)
 			} else {
 				p.mu.Unlock()
 				return nil, err
@@ -833,9 +833,9 @@ func (p *Pool) Screenshot(opts ScreenshotOpts) (*ScreenshotResult, error) {
 				// Auto-restart browser after 3 consecutive failures
 				if fc >= 3 {
 					log.Printf("[vision] %d consecutive failures, restarting browser", fc)
-					p.mu.Lock()
-					p.restartBrowser()
-					p.mu.Unlock()
+					if err := p.restartBrowserSafe(); err != nil {
+						log.Printf("[vision] failure recovery restart failed: %v", err)
+					}
 				}
 			}
 			return nil, r.err
@@ -863,11 +863,14 @@ func (p *Pool) Screenshot(opts ScreenshotOpts) (*ScreenshotResult, error) {
 					time.Sleep(time.Second)
 				}
 				p.mu.Lock()
-				if p.active == 0 {
-					log.Printf("[vision] Recycling Chrome (screenshot count=%d)", count)
-					p.restartBrowser()
-				}
+				zero := p.active == 0
 				p.mu.Unlock()
+				if zero {
+					log.Printf("[vision] Recycling Chrome (screenshot count=%d)", count)
+					if err := p.restartBrowserSafe(); err != nil {
+						log.Printf("[vision] screenshot-count recycle failed: %v", err)
+					}
+				}
 			}()
 		}
 
@@ -890,9 +893,9 @@ func (p *Pool) Screenshot(opts ScreenshotOpts) (*ScreenshotResult, error) {
 		// renderer is stuck. Don't make the next customer wait 15s too.
 		if fc >= 1 {
 			log.Printf("[vision] Timeout + %d failures, restarting browser", fc)
-			p.mu.Lock()
-			p.restartBrowser()
-			p.mu.Unlock()
+			if err := p.restartBrowserSafe(); err != nil {
+				log.Printf("[vision] timeout recovery restart failed: %v", err)
+			}
 		}
 		return nil, fmt.Errorf("screenshot timed out after %s for %s", timeout, opts.URL)
 	}
@@ -1241,6 +1244,9 @@ func (p *Pool) Stats() map[string]any {
 
 	stats := map[string]any{
 		"max_pages":        p.maxPages,
+		"headless":         !p.launchSettings.headed,
+		"window_size":      p.launchSettings.windowSize,
+		"locale":           p.launchSettings.locale,
 		"created_pages":    p.created,
 		"available_pages":  len(p.pages),
 		"active_pages":     p.active,

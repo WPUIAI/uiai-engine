@@ -1,0 +1,42 @@
+name: Engine Release Qualification
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - cmd/uiai-engine/main.go
+      - docs/current/.release-version-stamp
+      - docs/distribution-manifest.json
+
+permissions:
+  contents: read
+
+jobs:
+  strict-release-preflight:
+    name: Strict release preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/cockpit/package-lock.json
+      - name: Install Cockpit Linux build libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf 2>&1 | tail -5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Cockpit dependencies from the lockfile
+        working-directory: apps/cockpit
+        run: npm ci
+      - name: Run the canonical strict release preflight
+        run: bash scripts/local-uiai-preflight.sh --strict

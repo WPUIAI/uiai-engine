@@ -169,6 +169,9 @@ func New(cfg *config.Config) *Engine {
 			p, err := vision.NewPoolWithConfig(vision.PoolConfig{
 				MaxPages:         pages,
 				AllowPrivateURLs: cfg.Vision.AllowPrivateURLs,
+				Headless:         cfg.Vision.Headless,
+				WindowSize:       cfg.Vision.WindowSize,
+				Locale:           cfg.Vision.Locale,
 				Stealth:          poolStealth,
 			})
 			if err != nil {
@@ -179,7 +182,7 @@ func New(cfg *config.Config) *Engine {
 		} else {
 			cfgs := make([]vision.PoolConfig, 0, browsers)
 			for i := 0; i < browsers; i++ {
-				cfgs = append(cfgs, vision.PoolConfig{MaxPages: pages, AllowPrivateURLs: cfg.Vision.AllowPrivateURLs, Stealth: poolStealth})
+				cfgs = append(cfgs, vision.PoolConfig{MaxPages: pages, AllowPrivateURLs: cfg.Vision.AllowPrivateURLs, Headless: cfg.Vision.Headless, WindowSize: cfg.Vision.WindowSize, Locale: cfg.Vision.Locale, Stealth: poolStealth})
 			}
 			mp, err := vision.NewMultiPool(cfgs)
 			if err != nil {

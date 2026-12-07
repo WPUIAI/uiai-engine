@@ -106,11 +106,11 @@ jobs:
   build-release:
     name: Build parent UIAI Engine release
     needs: [open-issue-release-gate, pull-request-release-gate, version-policy, tag-ci-proof]
-    runs-on: [self-hosted, ovh, uiai-engine]
-    env:
-      # Self-hosted module-cache isolation (see browser-reliability.yml).
-      GOMODCACHE: /home/wirebot/go/pkg/mod/uiai-engine
-      GOCACHE: /home/wirebot/.cache/go-build/uiai-engine
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     outputs:
       release_tag: ${{ steps.meta.outputs.release_tag }}
       asset_name: ${{ env.ENGINE_ASSET_NAME }}
@@ -177,6 +177,17 @@ jobs:
           sha256sum "dist/${ENGINE_ASSET_NAME}" | tee "dist/${ENGINE_ASSET_NAME}.sha256"
           echo "sha256=$(awk '{print $1}' dist/${ENGINE_ASSET_NAME}.sha256)" >> "$GITHUB_OUTPUT"
 
+      - name: Attest release artifact provenance
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: |
+            dist/${{ env.ENGINE_ASSET_NAME }}
+            dist/${{ env.ENGINE_ASSET_NAME }}.sha256
+            dist/uiai-engine-darwin-arm64
+            dist/uiai-engine-darwin-arm64.sha256
+            dist/uiai-engine-darwin-amd64
+            dist/uiai-engine-darwin-amd64.sha256
+
       - name: Generate release notes (deterministic, script-owned)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -237,11 +248,7 @@ jobs:
   deploy-ovh:
     name: Deploy parent UIAI Engine to OVH worker
     needs: build-release
-    runs-on: [self-hosted, ovh, uiai-engine]
-    env:
-      # Self-hosted module-cache isolation (see browser-reliability.yml).
-      GOMODCACHE: /home/wirebot/go/pkg/mod/uiai-engine
-      GOCACHE: /home/wirebot/.cache/go-build/uiai-engine
+    runs-on: ubuntu-latest
     if: ${{ github.event_name == 'push' || inputs.deploy_to_ovh }}
     environment: production
     concurrency:
@@ -265,20 +272,25 @@ jobs:
           OVH_UIAI_SSH_HOST: ${{ secrets.OVH_UIAI_SSH_HOST }}
           OVH_UIAI_SSH_USER: ${{ secrets.OVH_UIAI_SSH_USER }}
           OVH_UIAI_SSH_PORT: ${{ secrets.OVH_UIAI_SSH_PORT }}
+          OVH_UIAI_SSH_KNOWN_HOSTS: ${{ secrets.OVH_UIAI_SSH_KNOWN_HOSTS }}
         shell: bash
         run: |
           test -n "$OVH_UIAI_SSH_KEY" || { echo "OVH_UIAI_SSH_KEY secret is required" >&2; exit 2; }
           test -n "$OVH_UIAI_SSH_HOST" || { echo "OVH_UIAI_SSH_HOST secret is required" >&2; exit 2; }
+          test -n "$OVH_UIAI_SSH_KNOWN_HOSTS" || { echo "OVH_UIAI_SSH_KNOWN_HOSTS secret is required" >&2; exit 2; }
           install -m 700 -d ~/.ssh
           printf '%s\n' "$OVH_UIAI_SSH_KEY" > ~/.ssh/id_uiai_ovh
+          printf '%s\n' "$OVH_UIAI_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/id_uiai_ovh
+          chmod 600 ~/.ssh/known_hosts
           cat > ~/.ssh/config <<CFG
           Host uiai-ovh
             HostName ${OVH_UIAI_SSH_HOST}
             User ${OVH_UIAI_SSH_USER:-root}
             Port ${OVH_UIAI_SSH_PORT:-22}
             IdentityFile ~/.ssh/id_uiai_ovh
-            StrictHostKeyChecking accept-new
+            UserKnownHostsFile ~/.ssh/known_hosts
+            StrictHostKeyChecking yes
             BatchMode yes
           CFG
 
@@ -288,6 +300,7 @@ jobs:
           REMOTE_HOST: uiai-ovh
           REMOTE_USER: ${{ secrets.OVH_UIAI_SSH_USER }}
           REMOTE_PORT: ${{ secrets.OVH_UIAI_SSH_PORT }}
+          REMOTE_STRICT_HOST_KEY_CHECKING: "yes"
           RELEASE_TAG: ${{ needs.build-release.outputs.release_tag }}
           REMOTE_INSTALL_ROOT: ${{ vars.OVH_UIAI_INSTALL_ROOT }}
           REMOTE_SERVICE_NAME: ${{ vars.OVH_UIAI_SERVICE_NAME }}
@@ -314,12 +327,8 @@ jobs:
     name: Publish only the verified deployed candidate
     needs: [build-release, deploy-ovh]
     if: ${{ needs.deploy-ovh.result == 'success' && (github.event_name == 'push' || (inputs.deploy_to_ovh && !inputs.dry_run)) }}
-    runs-on: [self-hosted, ovh, uiai-engine]
+    runs-on: ubuntu-latest
     environment: production
-    env:
-      # Self-hosted module-cache isolation (see browser-reliability.yml).
-      GOMODCACHE: /home/wirebot/go/pkg/mod/uiai-engine
-      GOCACHE: /home/wirebot/.cache/go-build/uiai-engine
     steps:
       - name: Verify draft bytes and publish
         env:
