@@ -43,6 +43,26 @@ func (s *Solver) Pool() *IPPool { return s.pool }
 func (s *Solver) SolveInSession(ctx context.Context, sess *vision.Session, req SolveRequest) *SolveResponse {
 	start := time.Now()
 
+	// #89 guardrail: captcha solving is an allowlist-gated security capability.
+	// Checked before any DOM/network work so a denied target never touches the
+	// page. A non-empty authorized_targets list refuses (and audits) solves on a
+	// session whose URL origin is not an authorized target; an empty list leaves
+	// the deployment-level enable as the sole gate (allow-all).
+	if sess == nil || !s.targetAuthorized(sess.URL) {
+		origin := ""
+		if sess != nil {
+			origin = captchaOrigin(sess.URL)
+		}
+		log.Printf("[captcha] GUARDRAIL deny: origin=%s not in authorized_targets (audited, no page access)", origin)
+		return &SolveResponse{
+			Solved:     false,
+			Denied:     true,
+			Method:     "guardrail_denied",
+			DurationMs: time.Since(start).Milliseconds(),
+			Error:      "captcha solve denied: target not in authorized_targets (allowlist enforced)",
+		}
+	}
+
 	// Resolve config from profile or inline
 	cfg := s.resolveConfig(req)
 	captchaType := s.resolveType(req, sess)
@@ -81,6 +101,37 @@ func (s *Solver) SolveInSession(ctx context.Context, sess *vision.Session, req S
 	})
 
 	return resp
+}
+
+// targetAuthorized reports whether url is within the configured
+// authorized_targets origin-prefix allowlist. An empty allowlist authorizes all
+// (the deployment-level enable is the sole gate). Matching is spoof-safe: an
+// entry matches only an identical origin or a strict path prefix, so
+// "https://vault.bitwarden.com" does not authorize "https://vault.bitwarden.com.evil.com".
+func (s *Solver) targetAuthorized(url string) bool {
+	targets := s.Config.AuthorizedTargets
+	if len(targets) == 0 {
+		return true
+	}
+	origin := captchaOrigin(url)
+	for _, t := range targets {
+		if t != "" && (origin == t || strings.HasPrefix(origin, t+"/")) {
+			return true
+		}
+	}
+	return false
+}
+
+// captchaOrigin extracts scheme://host[:port] from a URL for allowlist matching.
+func captchaOrigin(url string) string {
+	if i := strings.Index(url, "://"); i >= 0 {
+		rest := url[i+3:]
+		if j := strings.IndexAny(rest, "/?#"); j >= 0 {
+			return url[:i+3+j]
+		}
+		return url
+	}
+	return url
 }
 
 // SolveImage solves a captcha from a raw image (no browser session).

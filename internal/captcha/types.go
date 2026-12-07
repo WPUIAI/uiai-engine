@@ -56,6 +56,7 @@ type SolveResponse struct {
 	DurationMs int64       `json:"duration_ms"`
 	Error      string      `json:"error,omitempty"`
 	Debug      *SolveDebug `json:"debug,omitempty"`
+	Denied     bool        `json:"denied,omitempty"` // guardrail: target not in authorized_targets
 }
 
 // SolveDebug contains diagnostic info on failure.
@@ -120,6 +121,11 @@ type CaptchaConfig struct {
 	Proxy           ProxyConfig              `yaml:"proxy" json:"proxy"`
 	Stats           StatsConfig              `yaml:"stats" json:"stats"`
 	Profiles        map[string]ProfileConfig `yaml:"profiles" json:"profiles"`
+	// AuthorizedTargets is an optional origin-prefix allowlist for captcha
+	// solving (#89 guardrail). When non-empty, SolveInSession refuses (and
+	// audits) solves on a session whose URL origin is not an authorized target;
+	// when empty, the deployment-level enable is the sole gate (allow-all).
+	AuthorizedTargets []string `yaml:"authorized_targets" json:"authorized_targets"`
 }
 
 type TextConfig struct {
