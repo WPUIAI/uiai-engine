@@ -116,7 +116,7 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 		r.Use(func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				sess, ok := sm.Get(chi.URLParam(req, "sessionID"))
-				if !ok || sess.LeaseState() != vision.LeaseAwaitingAuth || req.Method == http.MethodGet || req.Method == http.MethodDelete || strings.HasSuffix(req.URL.Path, "/auth/resolve") || strings.HasSuffix(req.URL.Path, "/auth/cancel") || strings.HasSuffix(req.URL.Path, "/captcha/solve") || strings.HasSuffix(req.URL.Path, "/fill_otp") || strings.HasSuffix(req.URL.Path, "/fill_secret") {
+				if !ok || sess.LeaseState() != vision.LeaseAwaitingAuth || req.Method == http.MethodGet || req.Method == http.MethodDelete || strings.HasSuffix(req.URL.Path, "/auth/resolve") || strings.HasSuffix(req.URL.Path, "/auth/cancel") || strings.HasSuffix(req.URL.Path, "/captcha/solve") || strings.HasSuffix(req.URL.Path, "/fill_otp") || strings.HasSuffix(req.URL.Path, "/fill_secret") || strings.HasSuffix(req.URL.Path, "/auth/private") {
 					next.ServeHTTP(w, req)
 					return
 				}
@@ -125,6 +125,7 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 		})
 
 		mountSessionPaceRoutes(r, cfg, sm)
+		mountPrivateAuthRoute(r, cfg, sm)
 
 		// Get session info
 		r.Get("/", func(w http.ResponseWriter, req *http.Request) {
