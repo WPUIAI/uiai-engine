@@ -30,7 +30,7 @@ printf '%s\n%s\n' \
 
 jq -e 'select(.id == 2) | .result.isError == true' "$OUT" >/dev/null
 TEXT="$(jq -r 'select(.id == 2) | .result.content[]? | select(.type == "text") | .text' "$OUT")"
-for needle in 'Error 500:' 'id=' 'class=selector_not_found' 'Next:' 'snapshot or /diagnostics'; do
+for needle in 'Error 404:' 'id=' 'class=selector_not_found' 'status=404' 'Next:' 'snapshot or /diagnostics'; do
   if [[ "$TEXT" != *"$needle"* ]]; then
     echo "MCP structured failure text missing: $needle" >&2
     echo "$TEXT" >&2

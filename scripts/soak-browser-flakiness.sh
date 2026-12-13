@@ -111,7 +111,7 @@ def one(i):
         require_delivery(opened,'session open')
         status, late=req('POST',f"{engine}/api/session/{sid}/click",{'selector':'#late'})
         status2, shot=req('POST',f"{engine}/api/session/{sid}/screenshot",{})
-        status3, missing=req('POST',f"{engine}/api/session/{sid}/click",{'selector':'#missing'},ok=(500,))
+        status3, missing=req('POST',f"{engine}/api/session/{sid}/click",{'selector':'#missing'},ok=(404,))
         status4, diag=req('GET',f"{engine}/api/session/{sid}/diagnostics?limit=50")
         require_delivery(shot,'screenshot')
         require_delivery(diag,'diagnostics')
@@ -120,7 +120,7 @@ def one(i):
         # Negative assertions (missing selector, failed network) are tracked separately.
         soak_ok=status==200 and status2==200
         # Negative assertions: #missing should 404 gracefully, network failure should be in diagnostics.
-        negative_ok=status3==500 and missing.get('error_class')=='selector_not_found'
+        negative_ok=status3==404 and missing.get('error_class')=='selector_not_found'
         return {'ok':soak_ok,'phase':'mixed','elapsed_ms':round((time.time()-started)*1000),'late_status':status,'missing_status':status3,'error_class':missing.get('error_class'),'diag':diag.get('summary',{}),'negative_ok':negative_ok}
     except Exception as e:
         try: req('DELETE',f"{engine}/api/session/{sid}")

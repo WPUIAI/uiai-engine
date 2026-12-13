@@ -53,8 +53,8 @@ fetch('/missing-api-regression');
 <button id="present">Present Button</button>
 HTML
 
-python3 -m http.server "$SITE_PORT" -d "$TMPDIR/site" >/tmp/uiai-browser-errors-site.log 2>&1 & SITE_PID=$!
-"$ENGINE_BIN" -config "$TMPDIR/config.yaml" >/tmp/uiai-browser-errors-engine.log 2>&1 & ENGINE_PID=$!
+python3 -m http.server "$SITE_PORT" --bind 127.0.0.1 -d "$TMPDIR/site" >"$TMPDIR/site.log" 2>&1 & SITE_PID=$!
+"$ENGINE_BIN" -config "$TMPDIR/config.yaml" >"$TMPDIR/engine.log" 2>&1 & ENGINE_PID=$!
 
 for _ in $(seq 1 60); do
   if curl -fsS "http://127.0.0.1:$ENGINE_PORT/health" >/dev/null 2>&1; then break; fi
@@ -62,10 +62,10 @@ for _ in $(seq 1 60); do
 done
 if ! curl -fsS "http://127.0.0.1:$ENGINE_PORT/health" >/dev/null; then
   echo "uiai browser error regression startup failed: engine health unavailable on port $ENGINE_PORT" >&2
-  echo "--- engine log (/tmp/uiai-browser-errors-engine.log) ---" >&2
-  sed -n '1,220p' /tmp/uiai-browser-errors-engine.log >&2 || true
-  echo "--- site log (/tmp/uiai-browser-errors-site.log) ---" >&2
-  sed -n '1,120p' /tmp/uiai-browser-errors-site.log >&2 || true
+  echo "--- isolated engine log ---" >&2
+  sed -n '1,220p' "$TMPDIR/engine.log" >&2 || true
+  echo "--- isolated site log ---" >&2
+  sed -n '1,120p' "$TMPDIR/site.log" >&2 || true
   exit 7
 fi
 
@@ -133,13 +133,16 @@ sid = open_session()
 time.sleep(0.2)
 try:
     status, data = request('POST', f'/api/session/{sid}/click', {'selector': '#definitely-missing-regression'})
-    results.append(assert_envelope('missing_selector_click', status, data, 500, 'selector_not_found', 'snapshot or /diagnostics'))
+    results.append(assert_envelope('missing_selector_click', status, data, 404, 'selector_not_found', 'snapshot or /diagnostics'))
 
     status, data = request('POST', f'/api/session/{sid}/wait', {'selector': '#never-appears-regression', 'timeout_ms': 150})
     results.append(assert_envelope('wait_timeout', status, data, 408, 'timeout', 'Read diagnostics'))
 
     status, data = request('POST', f'/api/session/{sid}/eval_async', {'js': 'throw new Error("eval-regression-failure")', 'timeout_ms': 1000})
-    results.append(assert_envelope('eval_async_failure', status, data, 500, 'eval_failed', 'Read browser_diagnostics'))
+    # The dispatched script could have acted before throwing. Never automatically retry it.
+    results.append(assert_envelope('eval_async_failure', status, data, 409, 'pending_side_effect_unknown', 'never automatically repeat'))
+    if data.get('retryable') is not False:
+        raise AssertionError('eval_async_failure: uncertain outcome must be non-retryable')
 finally:
     request('DELETE', f'/api/session/{sid}')
 
