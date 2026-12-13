@@ -182,6 +182,42 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertIn('run: bash scripts/local-uiai-preflight.sh --strict',source)
         self.assertNotIn('self-hosted',source)
 
+    def test_qualification_pr_uses_exact_head_only_for_an_identical_merge_tree(self):
+        step = 'Verify PR tree and select its exact stamped revision'
+        source = ENGINE_QUALIFICATION.read_text()
+        self.assertIn('- name: ' + step + "\n        if: github.event_name == 'pull_request'", source)
+        script = command(ENGINE_QUALIFICATION, step)
+        def git(*args):
+            return subprocess.check_output(['git', *args], cwd=self.root, text=True).strip()
+        git('init', '-q', '-b', 'base')
+        git('config', 'user.name', 'Local test')
+        git('config', 'user.email', 'local@example.invalid')
+        git('commit', '-qm', 'base', '--allow-empty')
+        git('checkout', '-qb', 'proposal')
+        (self.root / 'stamp').write_text('prepared')
+        git('add', 'stamp')
+        git('commit', '-qm', 'stamp')
+        head = git('rev-parse', 'HEAD')
+        git('checkout', '-q', 'base')
+        for drift in (False, True):
+            if drift:
+                git('checkout', '-q', 'base')
+                (self.root / 'extra').write_text('not in the signed-off tree')
+                git('add', 'extra')
+                git('commit', '-qm', 'unrelated change')
+            base = git('rev-parse', 'HEAD')
+            git('checkout', '--detach', '-q', base)
+            git('merge', '--no-ff', '-qm', 'temporary merge', head)
+            merge = git('rev-parse', 'HEAD')
+            def run(proposed):
+                return subprocess.run(['bash', '-c', script], cwd=self.root, capture_output=True,
+                                      env=dict(os.environ, PR_BASE=base, PR_HEAD=proposed))
+            self.assertNotEqual(run(base).returncode, 0)
+            self.assertEqual(git('rev-parse', 'HEAD'), merge)
+            result = run(head)
+            self.assertEqual(result.returncode == 0, not drift, result.stderr)
+            self.assertEqual(git('rev-parse', 'HEAD'), merge if drift else head)
+
     def test_deploy_caller_supplies_an_explicit_idle_target_for_each_named_worker(self):
         scripts=self.root/'scripts';scripts.mkdir()
         stub=scripts/'deploy-engine-ovh.sh'

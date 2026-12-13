@@ -2,6 +2,7 @@
 import datetime
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import sys
@@ -48,6 +49,14 @@ class ReleaseManifestIdentityTests(unittest.TestCase):
             env['PREFLIGHT_FAST'] = '1'
         return subprocess.run([sys.executable, '-c', code], cwd=self.root, env=env,
             capture_output=True, text=True, timeout=10)
+
+    def test_stamp_keeps_the_go_declaration_formatted(self):
+        stamp = runpy.run_path(str(ROOT / 'scripts/stamp-uiai-version.py'))['replace_go_version']
+        path = self.root / 'cmd/uiai-engine/main.go'
+        path.write_text('package main\n\n// version = "example"\nvar version   = "2.0.24"\n')
+        stamp(str(path), '2.0.25-dev')
+        stamp(str(path), '2.0.25-dev')
+        self.assertEqual(path.read_text(), 'package main\n\n// version = "example"\nvar version = "2.0.25-dev"\n')
 
     def test_short_parent_identity_ignores_display_abbreviation(self):
         self.git('config', 'core.abbrev', '40')

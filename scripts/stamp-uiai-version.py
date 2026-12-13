@@ -49,8 +49,8 @@ def replace_cargo_version(path: str, version: str):
 def replace_go_version(path: str, version: str):
     p = ROOT / path
     text = p.read_text(encoding="utf-8")
-    # matches: version   = "2.0.0-dev"
-    nxt, cnt = re.subn(r'version\s*=\s*"[^"]+"', f'version   = "{version}"', text, count=1)
+    # Keep the canonical standalone declaration gofmt-clean after stamping.
+    nxt, cnt = re.subn(r'(?m)^var version[ \t]*=[ \t]*"[^"]+"', f'var version = "{version}"', text, count=1)
     if cnt != 1:
         raise SystemExit(f"Expected one Go version var in {path}")
     p.write_text(nxt, encoding="utf-8")
