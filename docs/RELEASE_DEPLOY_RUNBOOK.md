@@ -86,12 +86,12 @@ never use forced audit downgrades or silence peer conflicts to obtain green gate
 
 ### Go toolchain and vulnerability gate
 
-`go.mod` owns the Go baseline (1.26.11, raised from 1.26.10 for the
-GO-2026-6859 `net/http` `MaxBytesReader` header-race fix — issue #306); GitHub
+`go.mod` owns the Go baseline (1.26.12, with x/net 0.64.0 for the HTTP and
+multipart updates required by the 2.0.62-dev release checks); GitHub
 builds and the Windows installer derive that version rather than maintaining a
 separate version pin. Windows still verifies the archive against its
 independently published SHA-256. OVH verification uses the approved
-side-by-side Go-managed toolchain (`GOTOOLCHAIN=go1.26.11`), retaining the
+side-by-side Go-managed toolchain (`GOTOOLCHAIN=go1.26.12`), retaining the
 older toolchain for rollback without changing global service configuration.
 
 Build `govulncheck` with that same compiler; an older scanner's source loader may

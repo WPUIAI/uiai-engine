@@ -1,6 +1,6 @@
 module github.com/WPUIAI/uiai-engine
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/go-chi/chi/v5 v5.5.0
@@ -9,8 +9,8 @@ require (
 	github.com/ledongthuc/pdf v0.0.0-20261125152515-e8918f005efa
 	github.com/ysmood/gson v0.7.3
 	golang.org/x/image v0.47.0
-	golang.org/x/net v0.62.0
-	golang.org/x/sys v0.49.0
+	golang.org/x/net v0.64.0
+	golang.org/x/sys v0.50.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.61.0
 )
