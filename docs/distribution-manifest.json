@@ -3,8 +3,8 @@
   "release_version": "2.0.62-dev",
   "artifacts": {},
   "compatibility_status": "compatible",
-  "source_commit": "965246e",
-  "generated_at": "2026-12-13T01:14:30.603035Z",
+  "source_commit": "07c41a7",
+  "generated_at": "2026-12-13T01:26:54.935075Z",
   "engine_version": "2.0.62-dev",
   "cockpit_version": "0.3.3",
   "release_track": "engine"
