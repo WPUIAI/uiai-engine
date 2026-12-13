@@ -124,8 +124,10 @@ type Session struct {
 	pool              PoolSource
 	idleTTL           time.Duration
 	mu                sync.Mutex
-	refs              map[string]SnapshotRef // @ref → CSS selector, populated by Snapshot()
-	boundSecrets      *boundSecrets          // #81 injected values never surfaced verbatim
+	refs              map[string]SnapshotRef   // @ref → CSS selector, populated by Snapshot()
+	webMCPRefs        map[string]webMCPBinding // single-use refs for the last native discovery
+	webMCPPrincipal   [32]byte                 // immutable caller binding for HTTP WebMCP access
+	boundSecrets      *boundSecrets            // #81 injected values never surfaced verbatim
 	diagnostics       *diagnosticsRecorder
 	diagnosticsCancel func()
 	authChallenge     *AuthChallenge

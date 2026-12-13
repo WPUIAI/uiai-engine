@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,6 +19,59 @@ func TestRankedToolSearchPrefersExactNameOverDescription(t *testing.T) {
 	}
 	if got := matches[0]["name"]; got != "browser_eval_async" {
 		t.Fatalf("expected browser_eval_async first, got %v", got)
+	}
+}
+
+func TestWebMCPBrokerToolsExposeBoundedAgentContract(t *testing.T) {
+	matches := rankedToolSearch(openAITools(), "webmcp")
+	if len(matches) != 3 {
+		t.Fatalf("expected exactly three WebMCP broker tools, got %d", len(matches))
+	}
+	for _, source := range []struct {
+		tools  []map[string]any
+		schema string
+	}{{matches, "parameters"}, {mcpTools()["tools"].([]map[string]any), "inputSchema"}} {
+		for _, op := range []string{"status", "discover", "invoke"} {
+			name := "browser_webmcp_" + op
+			var found int
+			for _, tool := range source.tools {
+				if tool["name"] != name {
+					continue
+				}
+				found++
+				schema := tool[source.schema].(map[string]any)
+				props := schema["properties"].(map[string]any)
+				required := []string{"session_id"}
+				optional := 1 // focusa_scope
+				if op == "discover" {
+					optional++
+					query := props["query"].(map[string]any)
+					if query["type"] != "string" || query["maxLength"] != 128 || query["pattern"] == nil {
+						t.Fatalf("%s missing bounded tool name query", name)
+					}
+				}
+				if op == "invoke" {
+					required = append(required, "origin", "tool_ref", "input", "confirmed")
+					if props["input"].(map[string]any)["type"] != "object" || props["confirmed"].(map[string]any)["const"] != true {
+						t.Fatal("invoke requires structured arguments and explicit confirmation")
+					}
+				}
+				if !slices.Equal(schema["required"].([]string), required) || schema["additionalProperties"] != false || len(props) != len(required)+optional || props["focusa_scope"] == nil {
+					t.Fatalf("%s %s unexpected inputs: %+v", source.schema, name, schema)
+				}
+				for _, key := range required {
+					if props[key] == nil {
+						t.Fatalf("%s missing %s", name, key)
+					}
+				}
+				if !strings.Contains(strings.Join(tool["workflow_hints"].([]string), " "), "untrusted") {
+					t.Fatalf("%s missing untrusted-content guidance", name)
+				}
+			}
+			if found != 1 {
+				t.Fatalf("%s: expected one %s, got %d", source.schema, name, found)
+			}
+		}
 	}
 }
 

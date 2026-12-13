@@ -272,10 +272,19 @@ func epwaDeliveryRoot(cfg *config.Config) string {
 // error instead of a successful snapshot response; session-opening routes use
 // that to close a session the caller never saw (#45 session-cap leak class).
 func writeSessionSnapshot(w http.ResponseWriter, req *http.Request, cfg *config.Config, sess *vision.Session, snap *vision.SnapResult, successStatus int, extra map[string]any) bool {
-	delivery, err := publishSessionSnapshotEPWA(req, cfg, sess, snap, epwadelivery.ProducerSessionVisual)
-	if err != nil {
+	if err := publishAndWriteSessionSnapshot(w, req, cfg, sess, snap, successStatus, extra); err != nil {
 		writeEPWAPublishError(w, http.StatusServiceUnavailable, "epwa_publication_failed", err, "", "", "reconcile:session-snapshot-epwa-publication")
 		return false
+	}
+	return true
+}
+
+// Let effect-bearing callers report an ambiguous outcome without advising a
+// second invocation when only the publication of its evidence failed.
+func publishAndWriteSessionSnapshot(w http.ResponseWriter, req *http.Request, cfg *config.Config, sess *vision.Session, snap *vision.SnapResult, successStatus int, extra map[string]any) error {
+	delivery, err := publishSessionSnapshotEPWA(req, cfg, sess, snap, epwadelivery.ProducerSessionVisual)
+	if err != nil {
+		return err
 	}
 	response := map[string]any{
 		"schema": "uiai.session_visual_result.v2", "width": snap.Width, "height": snap.Height,
@@ -310,7 +319,7 @@ func writeSessionSnapshot(w http.ResponseWriter, req *http.Request, cfg *config.
 		successStatus = http.StatusAccepted
 	}
 	writeJSON(w, successStatus, response)
-	return true
+	return nil
 }
 
 func publishSessionSnapshotEPWA(req *http.Request, cfg *config.Config, sess *vision.Session, snap *vision.SnapResult, producers ...epwadelivery.ProducerID) (epwadelivery.Delivery, error) {

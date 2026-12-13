@@ -254,6 +254,7 @@ type TwoFactorProfile struct {
 }
 
 type VisionConfig struct {
+	WebMCP            *bool         `yaml:"webmcp,omitempty"`
 	Headless          *bool         `yaml:"headless,omitempty"`
 	WindowSize        string        `yaml:"window_size,omitempty"`
 	Locale            string        `yaml:"locale,omitempty"`

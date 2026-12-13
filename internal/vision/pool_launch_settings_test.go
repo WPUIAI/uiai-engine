@@ -61,3 +61,35 @@ func TestPoolStatsExposeConfiguredLaunchSettings(t *testing.T) {
 		t.Fatalf("launch settings missing from diagnostics: %+v", stats)
 	}
 }
+
+func TestWebMCPManagedLaunch(t *testing.T) {
+	t.Setenv("UIAI_VISION_BROWSER_BIN", "")
+	for _, enabled := range []bool{true, false} {
+		cfg := PoolConfig{}
+		if !enabled {
+			cfg.WebMCP = &enabled
+		}
+		s, err := resolvePoolLaunchSettings(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := s.apply(launcher.New())
+		if l.Has("enable-experimental-web-platform-features") {
+			t.Fatal("broad experimental opt-in")
+		}
+		if features, _ := l.GetFlags("enable-blink-features"); enabled && (len(features) != 2 || features[0] != "WebMCP" || features[1] != "WebMCPFormAssociatedCustomElements") {
+			t.Fatal("unexpected native features")
+		}
+		if !enabled && (l.Has("enable-blink-features") || l.Get("disable-blink-features") != "WebMCP") {
+			t.Fatal("WebMCP opt-out not honored")
+		}
+	}
+	t.Setenv("UIAI_VISION_BROWSER_BIN", "relative-path")
+	if _, err := resolvePoolLaunchSettings(PoolConfig{}); err == nil {
+		t.Fatal("relative browser path allowed")
+	}
+	t.Setenv("UIAI_VISION_BROWSER_BIN", t.TempDir())
+	if _, err := resolvePoolLaunchSettings(PoolConfig{}); err == nil {
+		t.Fatal("directory accepted")
+	}
+}

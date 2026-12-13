@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/url"
 	"os"
+	"os/exec"
 	"sort"
 	"strings"
 	"sync"
@@ -111,6 +112,7 @@ type PoolConfig struct {
 	MaxPages         int
 	AllowPrivateURLs bool   // when true, disables SSRF private-IP blocking (for local dev/staging)
 	KeepAlive        bool   // C-010-06: never idle-shutdown; prelaunch for warm first-action
+	WebMCP           *bool  // nil enables managed native page tools; false explicitly disables them
 	Headless         *bool  // nil preserves the existing headless default
 	WindowSize       string // optional actual Chromium window dimensions, WIDTH,HEIGHT
 	Locale           string // optional Chromium UI locale
@@ -200,19 +202,15 @@ func (p *Pool) launchBrowser() error {
 drained:
 	p.created = 0
 
-	// Find system chromium first, fall back to Rod's bundled one.
-	// Use actual binaries, not shell wrappers (Rod needs direct binary).
-	chromePath := ""
-	for _, candidate := range []string{
-		"/usr/lib64/chromium-browser/chromium-browser",
-		"/usr/lib/chromium-browser/chromium-browser",
-		"/usr/bin/google-chrome-stable",
-		"/usr/bin/google-chrome",
-		"/usr/bin/chromium",
-	} {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			chromePath = candidate
-			break
+	// Re-discover the installed browser on each launch, not once at build time.
+	// An explicit operator selection must never silently fall back to a different build.
+	chromePath := p.launchSettings.browserBin
+	if chromePath == "" {
+		for _, candidate := range []string{"google-chrome-stable", "google-chrome", "chromium", "chromium-browser"} {
+			if path, err := exec.LookPath(candidate); err == nil {
+				chromePath = path
+				break
+			}
 		}
 	}
 
@@ -1244,6 +1242,7 @@ func (p *Pool) Stats() map[string]any {
 
 	stats := map[string]any{
 		"max_pages":        p.maxPages,
+		"webmcp_requested": p.launchSettings.webMCP,
 		"headless":         !p.launchSettings.headed,
 		"window_size":      p.launchSettings.windowSize,
 		"locale":           p.launchSettings.locale,

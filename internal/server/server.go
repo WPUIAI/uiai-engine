@@ -165,24 +165,26 @@ func New(cfg *config.Config) *Engine {
 		if pages <= 0 {
 			pages = cfg.Vision.PoolSize
 		}
+		poolConfig := vision.PoolConfig{
+			MaxPages:         pages,
+			AllowPrivateURLs: cfg.Vision.AllowPrivateURLs,
+			Headless:         cfg.Vision.Headless,
+			WebMCP:           cfg.Vision.WebMCP,
+			WindowSize:       cfg.Vision.WindowSize,
+			Locale:           cfg.Vision.Locale,
+			Stealth:          poolStealth,
+		}
 		if browsers == 1 {
-			p, err := vision.NewPoolWithConfig(vision.PoolConfig{
-				MaxPages:         pages,
-				AllowPrivateURLs: cfg.Vision.AllowPrivateURLs,
-				Headless:         cfg.Vision.Headless,
-				WindowSize:       cfg.Vision.WindowSize,
-				Locale:           cfg.Vision.Locale,
-				Stealth:          poolStealth,
-			})
+			p, err := vision.NewPoolWithConfig(poolConfig)
 			if err != nil {
 				log.Printf("[vision] WARNING: Pool init failed: %v (screenshot/share will return 503)", err)
 			} else {
 				visionPool = p
 			}
 		} else {
-			cfgs := make([]vision.PoolConfig, 0, browsers)
-			for i := 0; i < browsers; i++ {
-				cfgs = append(cfgs, vision.PoolConfig{MaxPages: pages, AllowPrivateURLs: cfg.Vision.AllowPrivateURLs, Headless: cfg.Vision.Headless, WindowSize: cfg.Vision.WindowSize, Locale: cfg.Vision.Locale, Stealth: poolStealth})
+			cfgs := make([]vision.PoolConfig, browsers)
+			for i := range cfgs {
+				cfgs[i] = poolConfig
 			}
 			mp, err := vision.NewMultiPool(cfgs)
 			if err != nil {

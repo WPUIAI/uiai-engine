@@ -44,6 +44,8 @@ ai:
 vision:
   # Preserve the server-friendly default; false requires a working display.
   headless: true
+  # Managed native WebMCP (no polyfills); set false to opt out at launch.
+  webmcp: true
   # Optional native window size and UI locale for operator-controlled layout tests.
   # window_size: "1920,1080"
   # locale: "en-US"

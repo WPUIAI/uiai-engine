@@ -90,6 +90,7 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 		// Delivery recovery is bound to this newly created session only. This is
 		// an identity hint, never a credential or authority grant.
 		w.Header().Set("X-UIAI-Created-Session-ID", sess.ID)
+		sess.BindWebMCPPrincipal(webMCPPrincipal(req))
 		sess.SetActorRef(body.ActorRef)
 		sess.SetFocusaScope(resolveFocusaScope(body.FocusaScope, body.WorkpointID, body.ContinuityID, body.ProjectRoot, body.EvidenceRef))
 		challenge, _ := sess.DetectAuthChallenge()
@@ -120,11 +121,21 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 					next.ServeHTTP(w, req)
 					return
 				}
+				// Never expose a challenged session to another WebMCP caller.
+				if strings.Contains(req.URL.Path, "/webmcp/") {
+					if !sess.WebMCPPrincipalMatches(webMCPPrincipal(req)) {
+						writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
+						return
+					}
+					writeJSON(w, http.StatusConflict, authChallengePendingPayload(nil))
+					return
+				}
 				writeJSON(w, http.StatusConflict, authChallengePendingPayload(map[string]any{"session": sessionInfoPayload(sess)}))
 			})
 		})
 
 		mountSessionPaceRoutes(r, cfg, sm)
+		mountSessionWebMCPRoutes(r, cfg, sm)
 
 		// Get session info
 		r.Get("/", func(w http.ResponseWriter, req *http.Request) {

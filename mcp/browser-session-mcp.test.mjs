@@ -41,6 +41,54 @@ function callMcp(child, request) {
   });
 }
 
+test("WebMCP broker routes only structured inputs and never replays an invocation", async (t) => {
+  const seen = [];
+  const server = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    seen.push([req.method, req.url, JSON.parse(raw), req.headers["x-uiai-project-ref"]]);
+    if (seen.at(-1)[2].tool_ref === "next") {
+      res.writeHead(307, { location: "/unexpected" });
+      res.end();
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(seen.at(-1)[2].tool_ref === "malformed" ? {} : { untrusted: true, requires_verification: req.url.endsWith("/invoke"), result: { supported: true, tools: [] } }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const child = spawn(process.execPath, [process.env.UIAI_TEST_MCP_SCRIPT || "mcp/browser-session-mcp.mjs"], {
+    cwd: root, env: { ...process.env, UIAI_ENGINE_URL: `http://127.0.0.1:${server.address().port}`, UIAI_API_KEY: "", UIAI_BEARER_TOKEN: "" },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  t.after(() => { child.kill(); server.close(); });
+  const session = { session_id: "owned", focusa_scope: { project_ref: "owned-project" } };
+  const invoke = { origin: "https://example.test", tool_ref: "fresh", input: { query: "sample" }, confirmed: true };
+  let id = 0;
+  const call = (op, args) => callMcp(child, { jsonrpc: "2.0", id: ++id, method: "tools/call",
+    params: { name: "browser_webmcp_" + op, arguments: { ...session, ...args } } });
+  for (const [op, body] of [["status", {}], ["discover", {}], ["discover", { query: "search" }], ["invoke", invoke]]) {
+    const response = await call(op, body);
+    assert.deepEqual(seen.at(-1), ["POST", "/api/session/owned/webmcp/" + op, body, "owned-project"]);
+    assert.equal(JSON.parse(response.result.content[0].text).untrusted, true);
+  }
+  for (const query of [5, null, "tool\n", "q".repeat(129)]) {
+    assert.ok((await call("discover", { query })).error);
+  }
+  assert.ok((await call("status", { query: "search" })).error);
+  for (const bad of [{ confirmed: false }, { confirmed: "true" }, { input: [] }, { js: "unexpected" }, { session_id: ".." }, { query: "search" }]) {
+    assert.ok((await call("invoke", { ...invoke, ...bad })).error);
+  }
+  assert.equal(seen.length, 4);
+  const ambiguous = await call("invoke", { ...invoke, tool_ref: "next" });
+  assert.equal(ambiguous.result.isError, true);
+  assert.match(ambiguous.result.content[0].text, /do not retry/);
+  assert.equal(seen.length, 5);
+  const malformed = await call("invoke", { ...invoke, tool_ref: "malformed" });
+  assert.equal(malformed.result.isError, true);
+  assert.equal(seen.length, 6);
+});
+
 test("MCP evidence-producing operations forward complete Focusa scope", async (t) => {
   let captured;
   const server = createServer(async (request, response) => {

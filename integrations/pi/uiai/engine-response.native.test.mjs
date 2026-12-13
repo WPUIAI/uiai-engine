@@ -22,6 +22,41 @@ const extension=(await import("../uiai-engine.ts")).default;
 const tools=new Map();
 extension({on(){},registerCommand(){},registerTool(tool){tools.set(tool.name,tool)}});
 
+test("native Pi WebMCP validates confirmation, scope and transport without JS or retries", async (t) => {
+ const seen = [];
+ const server = createServer(async (req,res) => {
+  let raw = "";
+  for await (const chunk of req) raw += chunk;
+  seen.push([req.method, req.url, JSON.parse(raw), req.headers["x-uiai-project-ref"]]);
+  res.writeHead(200, {"Content-Type":"application/json"});
+  res.end(JSON.stringify({untrusted:true, requires_verification:req.url.endsWith("/invoke"), result:{supported:true, tools:[]}}));
+ });
+ await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+ const prior = process.env.UIAI_ENGINE_URL;
+ process.env.UIAI_ENGINE_URL = `http://127.0.0.1:${server.address().port}`;
+ t.after(() => {
+  if(prior===undefined) delete process.env.UIAI_ENGINE_URL; else process.env.UIAI_ENGINE_URL=prior;
+  server.close();
+ });
+ const session = {session_id:"owned",focusa_scope:{project_ref:"project-fixture"}};
+ const invoke = {origin:"https://example.test",tool_ref:"fresh",input:{value:7},confirmed:true};
+ for(const [op, body] of [["status",{}],["discover",{}],["discover",{query:"💡".repeat(128)}],["invoke",invoke]]) {
+  const tool = tools.get("uiai_browser_webmcp_"+op);
+  assert.ok(tool.parameters.properties.focusa_scope);
+  if (op==="discover") assert.equal(tool.parameters.properties.query.maxLength,128);
+  if (op==="invoke") assert.equal(tool.parameters.properties.confirmed.const, true);
+  const reply = await tool.execute("owned-test",{...session,...body});
+  assert.equal(JSON.parse(reply.content[0].text).untrusted,true);
+  if (op==="invoke") assert.match(tool.renderResult(reply,{}, {fg:(_key,text)=>text}).text,/effect unverified/);
+  assert.deepEqual(seen.at(-1),["POST","/api/session/owned/webmcp/"+op,body,"project-fixture"]);
+ }
+ await assert.rejects(tools.get("uiai_browser_webmcp_invoke").execute("denied",{...session,...invoke,confirmed:false}),/confirmed/);
+ for (const query of ["💡".repeat(129), "x\u0085", 3]) {
+  await assert.rejects(tools.get("uiai_browser_webmcp_discover").execute("denied",{...session,query}),/query/);
+ }
+ assert.equal(seen.length,4);
+});
+
 test("actual native screenshot tools throw typed degraded errors without exposing rejected payloads",async()=>{
  const artifact="uiai-artifact:sha256:"+"b".repeat(64);
  let raw=false;

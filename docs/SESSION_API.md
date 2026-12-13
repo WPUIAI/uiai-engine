@@ -55,6 +55,9 @@ Exact grants/limits come from the signed authority policy.
 | `POST` | `/api/session/{id}/screenshot` | capture current page (artifact-ref default: metadata + artifact_url, no inline pixels) | screenshot feature/limit |
 | `GET` | `/api/session/{id}/read` | compact page text (query: selector, max_chars (Unicode code points, not bytes), include_links, include_images, format, mode) | session feature/scope |
 | `GET` | `/api/session/{id}/diagnostics` | console/exceptions/network/failures | diagnostics feature and redaction |
+| `POST` | `/api/session/{id}/webmcp/status` | probe native WebMCP for the current document | same caller and session as open; sensitive browser feature |
+| `POST` | `/api/session/{id}/webmcp/discover` | discover current same-origin page tools | same caller and session; no action authority |
+| `POST` | `/api/session/{id}/webmcp/invoke` | invoke a freshly discovered native tool once | same caller and session; authorized action and explicit confirmation |
 | `POST` | `/api/session/{id}/eval` | run bounded JavaScript | sensitive feature; may be excluded from Evaluation |
 | `POST` | `/api/session/{id}/css` | inject CSS | sensitive action scope |
 | `GET/POST` | session cookie/auth routes | save/load state (load accepts flat or origin-keyed storage; returns applied counts, fails loudly on unknown shapes) | explicit sensitive feature, encrypted storage, no logs |
@@ -68,6 +71,19 @@ idle leases and evidence metadata may advance; these are operational bookkeeping
 not browser actuation. Invalid query option types or malformed JSON return 400.
 
 The exact current route list remains in code/tool discovery and must be generated into the endpoint-feature coverage ledger before release.
+
+### Native WebMCP in a browser session
+
+Managed browser pools request native WebMCP by default. Set `vision.webmcp: false` to opt out before launching a new pool. Browser selection is by installed executables on the service PATH; to qualify a side-by-side build, set the trusted service environment variable `UIAI_VISION_BROWSER_BIN` to an absolute browser executable. Never accept a caller-supplied path. Use `make native-webmcp` for an installed-browser check after upgrades. The status probe reports the actual browser version and currently available document methods, not the user-agent string. Only the top-level, same-origin document is eligible. A result over 64 KiB is withheld with `output_omitted` and an explicit reason; use the appropriate independent read, not a second invocation.
+
+These are **browser** operations, not a remote MCP server or an app-specific shim. The three broker operations appear in tool discovery; no page can register tools in the global UIAI catalog. Use the same client identity and live session throughout. The response's `result` is structured data; page metadata, schemas and results are untrusted. Evidence scope, if provided, travels in the usual headers and grants no permissions.
+
+1. Send `{}` to `webmcp/status`. Check `result.supported` and, when unavailable, `result.reason`. API absence is not the same as a supported document with no tools. Use an independently permitted semantic browser action only when appropriate.
+2. Send `{}` to `webmcp/discover`. If `result.truncated` is true, narrow discovery with `{"query":"search"}` (optional tool name substring, up to 128 characters, no control characters). Check `result.origin` and inspect `result.tools` for a suitable `tool_ref` and `input_schema`. Never derive permission from a tool's name or description. After navigation, a registration change or an expired reference, inspect the new state and obtain a fresh reference.
+3. Only for a separately authorized action, send one object to `webmcp/invoke`, for example `{"origin":"https://example.test","tool_ref":"<fresh reference>","input":{"query":"sample"},"confirmed":true}`. Supply only necessary, non-secret arguments (object, at most 16 KiB). Do not send JavaScript or credentials. No implicit confirmation.
+4. Verify the effect separately with a fresh read of the page or the system that owns the result. A successful callback or screenshot alone does not confirm completion. If an invocation times out, reports `pending_side_effect_unknown`, or fails to deliver the observation, **do not retry or switch to a fallback** until the original outcome is reconciled.
+
+MCP: `browser_webmcp_status`, `browser_webmcp_discover`, `browser_webmcp_invoke`. Pi prefixes each name with `uiai_`. Pass `session_id` alongside the fields above. For CLI use `scripts/uiai session webmcp status <sid>` or `scripts/uiai session webmcp discover <sid> [--query NAME]`. For an approved invocation use `scripts/uiai session webmcp invoke <sid> --confirm < request.json`; the file contains only `origin`, `tool_ref` and `input`. The confirmation flag must be supplied separately.
 
 ### Trusted input qualification (#305)
 

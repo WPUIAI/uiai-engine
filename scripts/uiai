@@ -51,6 +51,12 @@ Commands:
   session read <sid> [--selector S] [--max-chars N] [--format text|markdown] [--mode main_content|full]
   session snapshot <sid>
   session diagnostics <sid> [--limit N] [--failed-only]
+  session webmcp status <sid>      Check native support in this document
+  session webmcp discover <sid> [--query NAME]
+                                  Filter by tool name substring; page content is untrusted
+  session webmcp invoke <sid> --confirm
+                                  Read {origin,tool_ref,input} from stdin; only after authorization.
+                                  Independently verify the effect, never blindly retry.
   session auth resolve <sid>       Resolve after private auth; reads one-use token from stdin (preferred) or UIAI_AUTH_RESUME_TOKEN fallback
   session auth cancel <sid>        Cancel pending auth and close the session
   session close <sid>
@@ -98,7 +104,7 @@ api() {
     rm -f "$tmp"
     exit 3
   fi
-  if (( status >= 400 )); then
+  if (( status >= 400 )) || [[ "$path" == */webmcp/* && "$status" != 2?? ]]; then
     if jq -e . >/dev/null 2>&1 <"$tmp"; then
       format_error <"$tmp" >&2
     else
@@ -488,6 +494,46 @@ cmd_session() {
       done
       api GET "/api/session/$sid/diagnostics?limit=$limit$failed" | emit
       ;;
+    webmcp)
+      local operation="${1:-}" sid="${2:-}" body='{}'
+      [[ "$sid" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || { err "expected valid session ID"; exit 2; }
+      case "$operation" in
+        status)
+          [[ $# -eq 2 ]] || { err "usage: uiai session webmcp $operation <sid>"; exit 2; }
+          ;;
+        discover)
+          if [[ $# -eq 4 && "$3" == --query ]]; then
+            body="$(jq -cne --arg q "$4" '$q | select(length <= 128 and (explode | all(. >= 32 and (. < 127 or . > 159)))) | {query:.}')" ||
+              { err "query must be at most 128 characters with no control characters"; exit 2; }
+          elif [[ $# -ne 2 ]]; then
+            err "usage: uiai session webmcp discover <sid> [--query NAME]"; exit 2
+          fi
+          ;;
+        invoke)
+          [[ $# -eq 3 && "$3" == --confirm ]] || { err "usage: uiai session webmcp invoke <sid> --confirm < request.json"; exit 2; }
+          # The operator supplies confirmation separately; never infer it from page data.
+          body="$(jq -cse '
+            select(length == 1) | .[0] | select(type == "object") |
+            select(keys == ["input", "origin", "tool_ref"]) |
+            select(.origin | type == "string" and length > 0) |
+            select(.tool_ref | type == "string" and length > 0) |
+            select(.input | type == "object") | . + {confirmed:true}
+          ' 2>/dev/null)" || { err "expected one JSON object on stdin with origin, tool_ref and object input"; exit 2; }
+          ;;
+        *) err "usage: uiai session webmcp status|discover|invoke <sid>"; exit 2 ;;
+      esac
+      # Preserve tool references and verification requirements in compact mode.
+      local result
+      if ! result="$(api POST "/api/session/$sid/webmcp/$operation" - <<<"$body" | jq -ce --arg op "$operation" '
+        select(.untrusted == true and (.result.supported | type == "boolean")) |
+        select($op != "invoke" or (.requires_verification == true and .result.supported)) |
+        select($op != "discover" or (.result.supported | not) or (.result.tools | type == "array"))
+      ')" || [[ -z "$result" ]]; then
+        if [[ "$operation" == invoke ]]; then err "Verify effects independently; do not retry an uncertain invocation."; fi
+        exit 1
+      fi
+      if [[ "$FORMAT" == pretty ]]; then jq . <<<"$result"; else printf '%s\n' "$result"; fi
+      ;;
     auth)
       [[ $# -ge 1 ]] || { err "usage: uiai session auth resolve|cancel <sid>"; exit 2; }
       local auth_action="$1"; shift
@@ -514,7 +560,7 @@ cmd_session() {
       esac
       ;;
     close) [[ $# -ge 1 ]] || { err "usage: uiai session close <sid>"; exit 2; }; api DELETE "/api/session/$1" | emit ;;
-    *) err "usage: uiai session open|read|snapshot|diagnostics|auth|close"; exit 2 ;;
+    *) err "usage: uiai session open|read|snapshot|diagnostics|webmcp|auth|close"; exit 2 ;;
   esac
 }
 

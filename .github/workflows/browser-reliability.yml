@@ -65,6 +65,9 @@ jobs:
       - name: Go tests
         if: matrix.lane == 'browser'
         run: go test ./...
+      - name: Require native WebMCP and scoped tool execution in the installed browser
+        if: matrix.lane == 'browser'
+        run: make native-webmcp
       - name: Structured credential redaction in actual Chromium
         if: matrix.lane == 'browser'
         env:

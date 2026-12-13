@@ -24,7 +24,11 @@ browser-stress:
 browser-soak:
 	DURATION_SECONDS=$${DURATION_SECONDS:-30} CONCURRENCY=$${CONCURRENCY:-2} OUT=$${OUT:-/tmp/uiai-browser-flakiness-soak.json} scripts/soak-browser-flakiness.sh
 
-browser-reliability: test browser-stress browser-soak
+.PHONY: native-webmcp
+native-webmcp:
+	UIAI_WEBMCP_TESTS=1 go test -count=1 -p 1 -run WebMCP ./internal/vision ./internal/routes
 
-release-browser-reliability:
+browser-reliability: test native-webmcp browser-stress browser-soak
+
+release-browser-reliability: native-webmcp
 	DURATION_SECONDS=$${DURATION_SECONDS:-300} CONCURRENCY=$${CONCURRENCY:-2} OUT=$${OUT:-/tmp/uiai-browser-flakiness-soak-5m.json} scripts/soak-browser-flakiness.sh

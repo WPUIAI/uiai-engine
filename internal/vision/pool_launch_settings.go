@@ -2,6 +2,8 @@ package vision
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -11,13 +13,26 @@ import (
 // poolLaunchSettings is immutable after construction and does not affect
 // per-session viewport, storage isolation, or remote owner-browser settings.
 type poolLaunchSettings struct {
+	webMCP     bool
+	browserBin string
 	headed     bool
 	windowSize string
 	locale     string
 }
 
 func resolvePoolLaunchSettings(cfg PoolConfig) (poolLaunchSettings, error) {
-	s := poolLaunchSettings{locale: strings.TrimSpace(cfg.Locale)}
+	s := poolLaunchSettings{locale: strings.TrimSpace(cfg.Locale), webMCP: cfg.WebMCP == nil || *cfg.WebMCP}
+	// Operator-only path: qualify a newer binary side-by-side without switching a shared installation.
+	if path := os.Getenv("UIAI_VISION_BROWSER_BIN"); path != "" {
+		if !filepath.IsAbs(path) {
+			return s, fmt.Errorf("UIAI_VISION_BROWSER_BIN requires an absolute path")
+		}
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			return s, fmt.Errorf("UIAI_VISION_BROWSER_BIN is not a regular file")
+		}
+		s.browserBin = path
+	}
 	if cfg.Headless != nil {
 		s.headed = !*cfg.Headless
 	}
@@ -43,6 +58,13 @@ func resolvePoolLaunchSettings(cfg PoolConfig) (poolLaunchSettings, error) {
 
 func (s poolLaunchSettings) apply(l *launcher.Launcher) *launcher.Launcher {
 	l = l.Headless(!s.headed)
+	// Request only the native APIs. Do not expose testing interfaces or enable
+	// unrelated experiments. Each document is still probed before use.
+	if s.webMCP {
+		l = l.Append("enable-blink-features", "WebMCP", "WebMCPFormAssociatedCustomElements")
+	} else {
+		l = l.Append("disable-blink-features", "WebMCP")
+	}
 	if s.windowSize != "" {
 		l = l.Set("window-size", s.windowSize)
 	}
