@@ -690,6 +690,31 @@ func (p *Pool) ReleasePage(page *rod.Page) {
 // layer can apply per-identity stealth on top of the pool baseline.
 func (p *Pool) StealthConfig() StealthOptions { return p.stealth }
 
+// Browser returns the running Chromium, launching it on demand (#339: the
+// session layer builds per-proxy browser contexts on top of the same
+// browser). Single-flight via launchMu, matching the keepalive prelaunch.
+func (p *Pool) Browser() (*rod.Browser, error) {
+	p.launchMu.Lock()
+	defer p.launchMu.Unlock()
+	p.mu.Lock()
+	alive := p.browser != nil && p.isBrowserAlive()
+	b := p.browser
+	p.mu.Unlock()
+	if alive {
+		return b, nil
+	}
+	if err := p.launchBrowser(); err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	b = p.browser
+	p.mu.Unlock()
+	if b == nil {
+		return nil, fmt.Errorf("browser unavailable after launch")
+	}
+	return b, nil
+}
+
 func (p *Pool) releasePage(page *rod.Page) {
 	if page == nil {
 		return

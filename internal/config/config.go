@@ -274,6 +274,26 @@ type VisionConfig struct {
 	ScreenshotQuality int           `yaml:"screenshot_quality"`
 	ShareDir          string        `yaml:"share_dir"`
 	AllowPrivateURLs  bool          `yaml:"allow_private_urls"` // disable SSRF private-IP blocking (for local dev/staging)
+	// ProxyPool (#339): shared egress proxy pool consumed by per-identity
+	// proxy bindings. Empty = direct egress (historic behavior).
+	ProxyPool ProxyPoolConfig `yaml:"proxy_pool,omitempty"`
+}
+
+// ProxyPoolConfig configures the shared egress proxy pool (#339).
+type ProxyPoolConfig struct {
+	// Endpoints are the proxy egresses (socks5://host:port or
+	// http://host:port). Labels give identities a stable binding name;
+	// regions feed the #341 locale/TZ-vs-proxy-geo coherence validator.
+	Endpoints []ProxyEndpointConfig `yaml:"endpoints"`
+	// Rotation: round_robin (default), least_used, or sticky.
+	Rotation string `yaml:"rotation,omitempty"`
+}
+
+// ProxyEndpointConfig is one pooled proxy egress.
+type ProxyEndpointConfig struct {
+	Server string `yaml:"server"`
+	Label  string `yaml:"label,omitempty"`
+	Region string `yaml:"region,omitempty"`
 }
 
 type CreditsConfig struct {

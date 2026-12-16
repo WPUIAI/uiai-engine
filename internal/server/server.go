@@ -27,6 +27,7 @@ import (
 	"github.com/WPUIAI/uiai-engine/internal/identity"
 	"github.com/WPUIAI/uiai-engine/internal/intelligence"
 	"github.com/WPUIAI/uiai-engine/internal/license"
+	"github.com/WPUIAI/uiai-engine/internal/proxypool"
 	"github.com/WPUIAI/uiai-engine/internal/media"
 	"github.com/WPUIAI/uiai-engine/internal/observability"
 	"github.com/WPUIAI/uiai-engine/internal/ratelimit"
@@ -276,6 +277,22 @@ func New(cfg *config.Config) *Engine {
 		// #335: captcha proxied solve pages enter the same store governance
 		// (lease + caps + reconciler visibility) instead of running detached.
 		captchaSolver.SetSessionManager(sessionMgr)
+
+		// #339: shared egress proxy pool for per-identity proxy bindings.
+		// Absent config = direct egress (historic behavior).
+		if len(cfg.Vision.ProxyPool.Endpoints) > 0 {
+			eps := make([]proxypool.Endpoint, 0, len(cfg.Vision.ProxyPool.Endpoints))
+			for _, e := range cfg.Vision.ProxyPool.Endpoints {
+				eps = append(eps, proxypool.Endpoint{Server: e.Server, Label: e.Label, Region: e.Region})
+			}
+			pp, perr := proxypool.New(eps, cfg.Vision.ProxyPool.Rotation)
+			if perr != nil {
+				log.Printf("[proxy] egress pool disabled: %v", perr)
+			} else {
+				sessionMgr.SetProxyPool(pp)
+				log.Printf("[proxy] egress pool ready: %d endpoint(s), rotation=%s", len(eps), pp.Rotation())
+			}
+		}
 	}
 
 	presenter := desktop.NewPresenter(func(sessionID string) bool {

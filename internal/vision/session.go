@@ -16,6 +16,7 @@ import (
 	"github.com/WPUIAI/uiai-engine/internal/evidencepwa"
 	"github.com/WPUIAI/uiai-engine/internal/focusapacket"
 	"github.com/WPUIAI/uiai-engine/internal/identity"
+	"github.com/WPUIAI/uiai-engine/internal/proxypool"
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/input"
 	"github.com/go-rod/rod/lib/proto"
@@ -162,7 +163,11 @@ type SessionManager struct {
 	pool     PoolSource
 	// extraSources are additional browser target sources (e.g. captcha
 	// proxied browsers, #335) the reconciler diffs alongside the pool.
-	extraSources      []TargetSource
+	extraSources []TargetSource
+	// #339: shared egress proxy pool for per-identity proxy bindings, plus
+	// the cached per-endpoint browser-context sources built on it.
+	proxies           *proxypool.Pool
+	proxiedSources    map[string]*proxiedSource // endpoint server → source
 	reconciler        *Reconciler
 	idleSweepRunning  bool                     // guarded by mu
 	idleSweepStop     chan struct{}            // guarded by mu
@@ -320,8 +325,31 @@ func (sm *SessionManager) OpenWithIdentity(url string, width, height int, scope 
 	if id == nil {
 		return sm.OpenScoped(url, width, height, scope)
 	}
-	sess, snap, err := sm.OpenScoped(url, width, height, scope)
+	// #339: a proxy binding routes the session through a dedicated
+	// browser context (isolated cookies + fixed egress). Without a binding
+	// the session uses the native pool like any other open.
+	var source PoolSource = sm.pool
+	var ep proxypool.Endpoint
+	if binding := strings.TrimSpace(id.ProxyBinding); binding != "" {
+		if sm.proxies == nil {
+			return nil, nil, fmt.Errorf("identity %q binds proxy %q but no proxy pool is configured", id.ID, binding)
+		}
+		resolved, ok := sm.proxies.Resolve(binding)
+		if !ok {
+			return nil, nil, fmt.Errorf("identity %q proxy binding %q does not resolve (expected label, server, or proxy URL)", id.ID, binding)
+		}
+		ep = resolved
+		src, err := sm.proxiedSourceFor(ep)
+		if err != nil {
+			return nil, nil, err
+		}
+		source = src
+	}
+	sess, snap, err := sm.openOnceWithSource(source, url, width, height, scope)
 	if err != nil {
+		if ep.Server != "" {
+			sm.proxies.MarkResult(ep.Server, false, 0)
+		}
 		return nil, nil, err
 	}
 	if err := ApplyIdentity(sess.page, id, sm.baseStealth()); err != nil {
@@ -334,8 +362,61 @@ func (sm *SessionManager) OpenWithIdentity(url string, width, height int, scope 
 		log.Printf("[session] %s identity state: %v", sess.ID, err)
 	}
 	sess.Identity = id
-	log.Printf("[session] %s presenting identity %s (seed=%d preset=%s)", sess.ID, id.ID, id.Seed, id.FingerprintPreset)
+	if ep.Server != "" {
+		sm.proxies.MarkResult(ep.Server, true, 0)
+		log.Printf("[session] %s presenting identity %s (seed=%d preset=%s proxy=%s)", sess.ID, id.ID, id.Seed, id.FingerprintPreset, ep.Server)
+	} else {
+		log.Printf("[session] %s presenting identity %s (seed=%d preset=%s)", sess.ID, id.ID, id.Seed, id.FingerprintPreset)
+	}
 	return sess, snap, nil
+}
+
+// SetProxyPool attaches the shared egress proxy pool (#339) consumed by
+// per-identity proxy bindings.
+func (sm *SessionManager) SetProxyPool(pp *proxypool.Pool) {
+	if sm == nil {
+		return
+	}
+	sm.mu.Lock()
+	sm.proxies = pp
+	sm.mu.Unlock()
+}
+
+// ProxyPool reports the attached pool (nil when unconfigured).
+func (sm *SessionManager) ProxyPool() *proxypool.Pool {
+	if sm == nil {
+		return nil
+	}
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	return sm.proxies
+}
+
+// proxiedSourceFor returns the cached browser-context source for an endpoint,
+// creating it once per server. Concurrent creators collapse to the first.
+func (sm *SessionManager) proxiedSourceFor(ep proxypool.Endpoint) (*proxiedSource, error) {
+	sm.mu.RLock()
+	if src, ok := sm.proxiedSources[ep.Server]; ok {
+		sm.mu.RUnlock()
+		return src, nil
+	}
+	sm.mu.RUnlock()
+	src, err := newProxiedSource(sm.pool, ep)
+	if err != nil {
+		return nil, err
+	}
+	sm.mu.Lock()
+	if existing, ok := sm.proxiedSources[ep.Server]; ok {
+		sm.mu.Unlock()
+		src.Close() // lost the race: keep the first source
+		return existing, nil
+	}
+	if sm.proxiedSources == nil {
+		sm.proxiedSources = map[string]*proxiedSource{}
+	}
+	sm.proxiedSources[ep.Server] = src
+	sm.mu.Unlock()
+	return src, nil
 }
 
 // baseStealth returns the pool's configured stealth options, when the pool
