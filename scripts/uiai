@@ -704,8 +704,12 @@ cmd_doctor() {
     fi
     if command -v python3 >/dev/null 2>&1; then
       local yaml_out yaml_rc
-      yaml_out="$(python3 -c 'import sys, yaml; yaml.safe_load(open(sys.argv[1]))' "$cfg" 2>&1)"
-      yaml_rc=$?
+      # A failing command-substitution assignment trips `set -e` before the next
+      # line runs, which would make the graceful "PyYAML not installed" WARN below
+      # unreachable on hosts without python3-yaml (found by the clean-VM install
+      # test, #350). Capture the exit status explicitly so that branch is reachable.
+      yaml_rc=0
+      yaml_out="$(python3 -c 'import sys, yaml; yaml.safe_load(open(sys.argv[1]))' "$cfg" 2>&1)" || yaml_rc=$?
       if (( yaml_rc == 0 )); then
         d_pass "config parses as YAML"
       elif grep -q "No module named 'yaml'" <<<"$yaml_out"; then
