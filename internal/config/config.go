@@ -259,10 +259,13 @@ type TwoFactorProfile struct {
 }
 
 type VisionConfig struct {
-	WebMCP            *bool         `yaml:"webmcp,omitempty"`
-	Headless          *bool         `yaml:"headless,omitempty"`
-	WindowSize        string        `yaml:"window_size,omitempty"`
-	Locale            string        `yaml:"locale,omitempty"`
+	WebMCP     *bool  `yaml:"webmcp,omitempty"`
+	Headless   *bool  `yaml:"headless,omitempty"`
+	WindowSize string `yaml:"window_size,omitempty"`
+	Locale     string `yaml:"locale,omitempty"`
+	// Timezone is an optional IANA zone exported as TZ to browser processes
+	// so Date/Intl agree with the deployment's geography (#346 90d).
+	Timezone          string        `yaml:"timezone,omitempty"`
 	PoolSize          int           `yaml:"pool_size"`
 	MaxPool           int           `yaml:"max_pool"`
 	Browsers          int           `yaml:"browsers"`

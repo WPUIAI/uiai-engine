@@ -792,8 +792,40 @@ func (s *Session) Scroll(deltaX, deltaY int) (*SnapResult, error) {
 			return nil, err
 		}
 	}
-	js := fmt.Sprintf(`() => { window.scrollBy(%d, %d); return JSON.stringify({x: window.scrollX, y: window.scrollY}); }`, deltaX, deltaY)
-	s.page.Eval(js)
+	scrollOnce := func(dx, dy int) {
+		s.page.Eval(fmt.Sprintf(`() => { window.scrollBy(%d, %d); return JSON.stringify({x: window.scrollX, y: window.scrollY}); }`, dx, dy))
+	}
+	if s.pacer != nil && s.pacer.scrollHumanized() {
+		// Eased incremental scrolling (#346 90c): humans do not teleport the
+		// scrollbar. Bigger first steps, smaller later ones, jittered pauses.
+		absDy := deltaY
+		if absDy < 0 {
+			absDy = -absDy
+		}
+		steps := 1
+		if absDy > 200 {
+			steps = 4 + absDy/400
+			if steps > 10 {
+				steps = 10
+			}
+		}
+		remX, remY := deltaX, deltaY
+		for i := 0; i < steps; i++ {
+			left := steps - i
+			shareX, shareY := remX/left, remY/left
+			if i == steps-1 {
+				shareX, shareY = remX, remY
+			}
+			scrollOnce(shareX, shareY)
+			remX -= shareX
+			remY -= shareY
+			if i < steps-1 {
+				time.Sleep(15*time.Millisecond + time.Duration(s.pacer.random.Intn(30))*time.Millisecond)
+			}
+		}
+	} else {
+		scrollOnce(deltaX, deltaY)
+	}
 	time.Sleep(100 * time.Millisecond) // let repaint happen
 
 	data, err := s.page.Screenshot(false, &proto.PageCaptureScreenshot{
@@ -945,6 +977,20 @@ func (s *Session) ClickContext(caller context.Context, selector string) (*SnapRe
 		if err != nil {
 			return nil, fail("locate", err, false)
 		}
+		// Humanized pacing (#346 90c): approach the target along a jittered
+		// path instead of teleporting the cursor. element.Click still lands on
+		// the true center; the micro-correction reads as a human adjustment.
+		if s.pacer != nil && s.pacer.pointerHumanized() {
+			if pt, perr := element.WaitInteractable(); perr == nil && pt != nil {
+				jx := (s.pacer.random.Float64() - 0.5) * 6
+				jy := (s.pacer.random.Float64() - 0.5) * 6
+				steps := 4 + s.pacer.random.Intn(7)
+				target := proto.Point{X: pt.X + jx, Y: pt.Y + jy}
+				if merr := page.Mouse.MoveLinear(target, steps); merr == nil {
+					_ = waitSessionDelay(ctx, 30*time.Millisecond+time.Duration(s.pacer.random.Intn(60))*time.Millisecond)
+				}
+			}
+		}
 		if err = element.Click(proto.InputMouseButtonLeft, 1); err != nil {
 			return nil, fail("dispatch", err, true)
 		}
@@ -1082,6 +1128,16 @@ func (s *Session) Navigate(url string) (*SnapResult, error) {
 	}
 
 	start := time.Now()
+
+	// Humanized pacing (#346 90c): a considered pause before navigating.
+	if s.pacer != nil && s.pacer.navigationHumanized() {
+		ctx, cancel := context.WithTimeout(s.page.GetContext(), sessionInputTimeout)
+		if err := s.waitPaceDelayLocked(ctx, s.pacer.navigationDelay(), false); err != nil {
+			cancel()
+			return nil, err
+		}
+		cancel()
+	}
 
 	if err := retryNavigate(s.page, url); err != nil {
 		return nil, err

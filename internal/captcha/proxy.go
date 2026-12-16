@@ -621,12 +621,13 @@ func (pb *ProxiedBrowser) OpenPage(targetURL string, width, height int, stealth 
 		PatchWebdriver:  stealth.PatchWebdriver,
 		RandomUserAgent: stealth.RandomUserAgent,
 		UserAgents:      stealth.UserAgents,
+		Timezone:        stealth.Timezone,
 	}
 	if js := vo.StealthEvalJS(); js != "" {
 		page.MustEvalOnNewDocument(js)
 	}
 	if ua := vo.PickUserAgent(); ua != "" {
-		page.MustSetUserAgent(&proto.NetworkSetUserAgentOverride{UserAgent: ua})
+		page.MustSetUserAgent(vision.UserAgentOverride(ua))
 	}
 
 	if err := page.Timeout(25 * time.Second).Navigate(targetURL); err != nil {

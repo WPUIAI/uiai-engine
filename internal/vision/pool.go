@@ -116,6 +116,10 @@ type PoolConfig struct {
 	Headless         *bool  // nil preserves the existing headless default
 	WindowSize       string // optional actual Chromium window dimensions, WIDTH,HEIGHT
 	Locale           string // optional Chromium UI locale
+	// Timezone is an optional IANA zone exported as TZ to the browser process,
+	// so Date/Intl agree with the identity's geography (#346 90d). Empty keeps
+	// the host timezone.
+	Timezone string
 	// Stealth, when enabled, patches every pooled page with the
 	// anti-detection fingerprint so sign-in/challenge pages see a
 	// non-automation environment. Zero value = plain pool behavior.

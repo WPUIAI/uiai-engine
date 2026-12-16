@@ -138,6 +138,13 @@ func New(cfg *config.Config) *Engine {
 	if v, ok := cfg.Captcha.Stealth["apply_to_sessions"].(bool); ok {
 		captchaCfg.Stealth.ApplyToSessions = v
 	}
+	if v, ok := cfg.Captcha.Stealth["timezone"].(string); ok {
+		if tz := strings.TrimSpace(v); tz != "" {
+			if _, err := time.LoadLocation(tz); err == nil {
+				captchaCfg.Stealth.Timezone = tz
+			}
+		}
+	}
 	if v, ok := cfg.Captcha.Stealth["user_agents"].([]any); ok {
 		captchaCfg.Stealth.UserAgents = nil
 		for _, ua := range v {
@@ -172,6 +179,7 @@ func New(cfg *config.Config) *Engine {
 			WebMCP:           cfg.Vision.WebMCP,
 			WindowSize:       cfg.Vision.WindowSize,
 			Locale:           cfg.Vision.Locale,
+			Timezone:         cfg.Vision.Timezone,
 			Stealth:          poolStealth,
 		}
 		if browsers == 1 {

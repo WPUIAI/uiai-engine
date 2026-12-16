@@ -4,16 +4,20 @@ import (
 	"crypto/rand"
 	"fmt"
 	"math/big"
+	"regexp"
 	"strings"
+	"time"
+
+	"github.com/go-rod/rod/lib/proto"
 )
 
 // defaultPoolUserAgents is the desktop UA pool used when random_user_agent is
 // on and no explicit list is configured. Kept coherent with the client-hint
 // major so the JS-visible UA, HTTP UA, and (best-effort) UA-CH all agree.
 var defaultPoolUserAgents = []string{
-	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-	"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
+	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
+	"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
 }
 
 // StealthOptions controls anti-detection hardening applied to engine browser
@@ -36,6 +40,12 @@ type StealthOptions struct {
 	// IdentitySeed makes per-identity noise (canvas) deterministic within a
 	// session identity and distinct across identities.
 	IdentitySeed uint64
+
+	// Timezone is an optional IANA zone reported to pages (Intl resolvedOptions
+	// + Date.getTimezoneOffset) so the browser clock agrees with the identity's
+	// geography (#346 90d). Empty keeps the host timezone. Invalid zones are
+	// ignored at config parse time.
+	Timezone string
 }
 
 func (s StealthOptions) Enabled() bool { return s.PatchWebdriver }
@@ -73,7 +83,17 @@ func (s StealthOptions) StealthEvalJS() string {
 	if !s.Enabled() {
 		return ""
 	}
-	return strings.ReplaceAll(stealthEvalJSBody, "__STEALTH_SEED__", fmt.Sprintf("%d", s.IdentitySeed))
+	tzName, tzOffset := "", 0
+	if s.Timezone != "" {
+		if loc, err := time.LoadLocation(s.Timezone); err == nil {
+			_, off := time.Now().In(loc).Zone()
+			tzName, tzOffset = s.Timezone, -off/60
+		}
+	}
+	js := strings.ReplaceAll(stealthEvalJSBody, "__STEALTH_SEED__", fmt.Sprintf("%d", s.IdentitySeed))
+	js = strings.ReplaceAll(js, "__TZ_NAME__", tzName)
+	js = strings.ReplaceAll(js, "__TZ_OFFSET__", fmt.Sprintf("%d", tzOffset))
+	return js
 }
 
 const stealthEvalJSBody = `
@@ -165,17 +185,47 @@ const stealthEvalJSBody = `
     patchGL(window.WebGL2RenderingContext && WebGL2RenderingContext.prototype);
   });
 
-  // 7. WebRTC leak prevention
+  // 7. WebRTC: keep the real constructors (their absence is itself a bot
+  // signal) and filter private-IP ICE candidates so local addresses do not
+  // leak through the event stream (#346 90e).
   safe(() => {
-    try { delete window.RTCPeerConnection; } catch (e) {}
-    try { delete window.webkitRTCPeerConnection; } catch (e) {}
-    try { delete window.RTCIceCandidate; } catch (e) {}
+    if (!window.RTCPeerConnection) return;
+    const PRIV = /(?:^|\s)(127(?:\.\d{1,3}){3}|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){3}|169\.254(?:\.\d{1,3}){3}|::1)(?:\s|$)/;
+    const isPrivate = (ev) => {
+      try {
+        const c = ev && ev.candidate;
+        return !!c && typeof c.candidate === 'string' && PRIV.test(c.candidate);
+      } catch (e) { return false; }
+    };
+    const wrap = (fn) => typeof fn === 'function'
+      ? function (ev) { if (!isPrivate(ev)) return fn.call(this, ev); }
+      : fn;
+    const pcProto = window.RTCPeerConnection.prototype;
+    const origAdd = pcProto.addEventListener;
+    pcProto.addEventListener = function (type, fn, opts) {
+      if (type === 'icecandidate') fn = wrap(fn);
+      return origAdd.call(this, type, fn, opts);
+    };
+    const desc = Object.getOwnPropertyDescriptor(pcProto, 'onicecandidate');
+    if (desc && desc.set) {
+      Object.defineProperty(pcProto, 'onicecandidate', {
+        get: desc.get,
+        set: function (fn) { desc.set.call(this, wrap(fn)); },
+        configurable: true,
+      });
+    }
   });
 
-  // 8. hardware + dimension coherence
+  // 8. hardware + dimension coherence. Seeded per identity: the same identity
+  // always reports the same machine, different identities differ — a single
+  // hardcoded value across all identities is itself a fingerprint (#346 90e).
   safe(() => {
-    Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 8 });
-    Object.defineProperty(navigator, 'deviceMemory', { get: () => 8 });
+    const CORES = [4, 8, 8, 16, 16, 32];
+    const MEMS = [4, 8, 8, 16, 16, 32];
+    const cores = CORES[SEED % CORES.length];
+    const mem = MEMS[(SEED >>> 3) % MEMS.length];
+    Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => cores });
+    Object.defineProperty(navigator, 'deviceMemory', { get: () => mem });
     Object.defineProperty(window, 'outerWidth', { get: () => window.innerWidth });
     Object.defineProperty(window, 'outerHeight', { get: () => window.innerHeight + 85 });
     Object.defineProperty(screen, 'colorDepth', { get: () => 24 });
@@ -215,6 +265,30 @@ const stealthEvalJSBody = `
       };
     }
   });
+
+  // 10. timezone coherence (#346 90d): report the configured IANA zone and
+  // its current UTC offset so Intl/Date agree with the identity's geography.
+  // The host timezone alone is a strong mismatch signal against proxy geo.
+  // Limitation: the offset is computed at page creation (DST shifts inside a
+  // long session are not tracked); the zone name is exact.
+  safe(() => {
+    const TZ_NAME = '__TZ_NAME__';
+    if (!TZ_NAME) return;
+    const TZ_OFFSET = __TZ_OFFSET__;
+    try {
+      Date.prototype.getTimezoneOffset = function () { return TZ_OFFSET; };
+    } catch (e) {}
+    try {
+      if (window.Intl && Intl.DateTimeFormat && Intl.DateTimeFormat.prototype.resolvedOptions) {
+        const origRO = Intl.DateTimeFormat.prototype.resolvedOptions;
+        Intl.DateTimeFormat.prototype.resolvedOptions = function () {
+          const opts = origRO.call(this);
+          try { opts.timeZone = TZ_NAME; } catch (e) {}
+          return opts;
+        };
+      }
+    } catch (e) {}
+  });
 })();
 `
 
@@ -230,6 +304,62 @@ func (s StealthOptions) PickUserAgent() string {
 		return s.UserAgents[0]
 	}
 	return s.UserAgents[int(n.Int64())]
+}
+
+// uaMajorRE extracts the Chrome/Chromium major version from a UA string.
+var uaMajorRE = regexp.MustCompile(`(?:Chrome|Chromium)/(\d+)`)
+
+// UserAgentOverride builds a fully coherent CDP user-agent override: the UA
+// string, Accept-Language, navigator.platform, and the Sec-CH-UA client hints
+// (userAgentMetadata) all describe the same browser major and platform.
+// Mismatch between these channels is a standard bot-detection signal (#346
+// 90b): overriding only the UA string leaves Sec-CH-UA advertising the real
+// browser. Unknown UA shapes override only the string — hints are never
+// guessed.
+func UserAgentOverride(ua string) *proto.NetworkSetUserAgentOverride {
+	ov := &proto.NetworkSetUserAgentOverride{
+		UserAgent:      ua,
+		AcceptLanguage: "en-US,en",
+	}
+	major := ""
+	if m := uaMajorRE.FindStringSubmatch(ua); m != nil {
+		major = m[1]
+	}
+	platform := ""
+	switch {
+	case strings.Contains(ua, "Macintosh") || strings.Contains(ua, "Mac OS X"):
+		platform = "macOS"
+	case strings.Contains(ua, "Windows NT"):
+		platform = "Windows"
+	case strings.Contains(ua, "Android"):
+		platform = "Android"
+	case strings.Contains(ua, "X11") || strings.Contains(ua, "Linux"):
+		platform = "Linux"
+	}
+	if major == "" || platform == "" {
+		return ov
+	}
+	brands := []*proto.EmulationUserAgentBrandVersion{
+		{Brand: "Not.A/Brand", Version: "8"},
+		{Brand: "Chromium", Version: major},
+		{Brand: "Google Chrome", Version: major},
+	}
+	fullList := []*proto.EmulationUserAgentBrandVersion{
+		{Brand: "Not.A/Brand", Version: "8.0.0.0"},
+		{Brand: "Chromium", Version: major + ".0.0.0"},
+		{Brand: "Google Chrome", Version: major + ".0.0.0"},
+	}
+	ov.Platform = platform
+	ov.UserAgentMetadata = &proto.EmulationUserAgentMetadata{
+		Brands:          brands,
+		FullVersionList: fullList,
+		FullVersion:     major + ".0.0.0",
+		Platform:        platform,
+		Architecture:    "x86",
+		Bitness:         "64",
+		Mobile:          false,
+	}
+	return ov
 }
 
 // StealthFromYAML converts the captcha.stealth YAML map into pool-session
@@ -266,6 +396,13 @@ func StealthFromYAML(m map[string]any) StealthOptions {
 	}
 	if len(st.UserAgents) == 0 {
 		st.UserAgents = defaultPoolUserAgents
+	}
+	if v, ok := m["timezone"].(string); ok {
+		if tz := strings.TrimSpace(v); tz != "" {
+			if _, err := time.LoadLocation(tz); err == nil {
+				st.Timezone = tz
+			}
+		}
 	}
 	if v, ok := m["authorized_targets"].([]any); ok {
 		for _, t := range v {

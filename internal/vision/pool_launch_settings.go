@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-rod/rod/lib/launcher"
 )
@@ -18,10 +19,11 @@ type poolLaunchSettings struct {
 	headed     bool
 	windowSize string
 	locale     string
+	timezone   string
 }
 
 func resolvePoolLaunchSettings(cfg PoolConfig) (poolLaunchSettings, error) {
-	s := poolLaunchSettings{locale: strings.TrimSpace(cfg.Locale), webMCP: cfg.WebMCP == nil || *cfg.WebMCP}
+	s := poolLaunchSettings{locale: strings.TrimSpace(cfg.Locale), webMCP: cfg.WebMCP == nil || *cfg.WebMCP, timezone: strings.TrimSpace(cfg.Timezone)}
 	// Operator-only path: qualify a newer binary side-by-side without switching a shared installation.
 	if path := os.Getenv("UIAI_VISION_BROWSER_BIN"); path != "" {
 		if !filepath.IsAbs(path) {
@@ -53,6 +55,11 @@ func resolvePoolLaunchSettings(cfg PoolConfig) (poolLaunchSettings, error) {
 			return s, fmt.Errorf("vision.locale must be a locale tag")
 		}
 	}
+	if s.timezone != "" {
+		if _, err := time.LoadLocation(s.timezone); err != nil {
+			return s, fmt.Errorf("vision.timezone must be an IANA zone name")
+		}
+	}
 	return s, nil
 }
 
@@ -70,6 +77,11 @@ func (s poolLaunchSettings) apply(l *launcher.Launcher) *launcher.Launcher {
 	}
 	if s.locale != "" {
 		l = l.Set("lang", s.locale)
+	}
+	if s.timezone != "" {
+		// TZ governs Date/Intl inside the browser process; Env replaces the
+		// whole environment, so the host environment must be carried along.
+		l = l.Env(append(os.Environ(), "TZ="+s.timezone)...)
 	}
 	return l
 }
