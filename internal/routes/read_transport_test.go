@@ -89,7 +89,10 @@ func TestReadTransportParityBrowser(t *testing.T) {
 		}
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, httptest.NewRequest(method, path, strings.NewReader(body)))
-		if response.Code != http.StatusAccepted {
+		// This read supplies no evidence scope, so it is served unsealed with the
+		// content included immediately (200). Only a sealed-but-still-pending EPWA
+		// delivery returns 202 (#299). GET and POST must agree (transport parity).
+		if response.Code != http.StatusOK {
 			t.Fatalf("%s status=%d body=%s", method, response.Code, response.Body.String())
 		}
 		var result map[string]any

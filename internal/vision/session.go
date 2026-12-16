@@ -652,7 +652,6 @@ func (sm *SessionManager) openOnceWithSource(source PoolSource, url string, widt
 	sess.initPopupsListener()
 	sess.initDownloads(sm.limits.DownloadsRoot)
 	sess.initWebAuthnObserver()
-	sess.idleTTL = sm.limits.IdleTTL
 	// Register BEFORE navigating: the session owns its target from this
 	// point, so the reconciler never sees the pre-navigation target as an
 	// orphan, and the transition lock is released without waiting on I/O.
@@ -678,6 +677,13 @@ func (sm *SessionManager) openOnceWithSource(source PoolSource, url string, widt
 	settleAfterNavigation(page, url)
 	sess.Title = safePageTitle(page)
 	sess.NavCount = 1
+	// Apply the configured idle TTL only AFTER the open window (navigate +
+	// settle) completes. Setting it at creation exposes the session to its idle
+	// TTL mid-open: the post-navigation settle sleep alone can match a short
+	// IdleTTL, and the sweep would expire the session before its first screenshot
+	// (s.page == nil → "session closed"). Until now idleTimeout() falls back to
+	// SessionTTL, so an actively-opening session is never idle-reaped.
+	sess.idleTTL = sm.limits.IdleTTL
 
 	snap, err := sess.Screenshot("jpeg", 80)
 	if err != nil {

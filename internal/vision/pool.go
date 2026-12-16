@@ -701,6 +701,35 @@ func (p *Pool) ReleasePage(page *rod.Page) {
 // layer can apply per-identity stealth on top of the pool baseline.
 func (p *Pool) StealthConfig() StealthOptions { return p.stealth }
 
+// userAgentsPinned reports whether the pool's UA list is authoritative and must
+// NOT be rewritten by live-browser derivation (#349). A list counts as pinned
+// when UserAgentsPinned is set (the config path sets this for an explicit
+// user_agents list) OR when the list is non-empty and differs from the shipped
+// default fill — options built directly (tests, programmatic callers) can set
+// UserAgents without the flag, so a non-default list is treated as an
+// intentional pin and never overwritten. The empty list is not pinned (the pool
+// may derive into it), and the shipped default fill is deliberately not pinned
+// so derivation can rewrite its Chrome major to match the live browser.
+// p.stealth is immutable after construction, so this reads it without a lock.
+func (p *Pool) userAgentsPinned() bool {
+	if p.stealth.UserAgentsPinned {
+		return true
+	}
+	uas := p.stealth.UserAgents
+	if len(uas) == 0 {
+		return false
+	}
+	if len(uas) != len(defaultPoolUserAgents) {
+		return true
+	}
+	for i := range uas {
+		if uas[i] != defaultPoolUserAgents[i] {
+			return true
+		}
+	}
+	return false
+}
+
 // refreshDerivedUserAgent detects the launched browser's Chrome major over CDP
 // and, when the operator has not pinned user_agents, records a UA list derived
 // from that version (#349). It runs on every (re)launch, so a Chrome major
@@ -714,7 +743,10 @@ func (p *Pool) refreshDerivedUserAgent(browser *rod.Browser) {
 		p.mu.Unlock()
 		return
 	}
-	if p.stealth.UserAgentsPinned {
+	// A pinned or operator-customized UA list wins over derivation (#349); see
+	// userAgentsPinned for the exact rule. The shipped default fill is not
+	// pinned, so derivation still rewrites it.
+	if p.userAgentsPinned() {
 		p.mu.Lock()
 		p.browserMajor, p.derivedUAs, p.userAgentSrc = 0, nil, userAgentSourcePinned
 		p.mu.Unlock()

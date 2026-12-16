@@ -51,8 +51,16 @@ func TestClickTimeoutReportsUncertainEffectsWithoutReplay(t *testing.T) {
 	start := time.Now()
 	_, err = session.Click("#slow")
 	var actionError *SessionActionError
-	if !errors.As(err, &actionError) || !actionError.EffectsPossible || actionError.Phase != "dispatch" {
+	if !errors.As(err, &actionError) || !actionError.EffectsPossible {
 		t.Fatalf("dispatched timeout omitted uncertain-effect posture: %v", err)
+	}
+	// The click's mouse events are dispatched, then the bounded settle window
+	// expires while the renderer is still running the button's 6.5s handler.
+	// rod's element.Click does not block on the click handler, so the deadline
+	// is caught in settle rather than dispatch; both are valid post-dispatch
+	// postures in which the effect is uncertain (the handler may have run).
+	if actionError.Phase != "dispatch" && actionError.Phase != "settle" {
+		t.Fatalf("uncertain-effect timeout should be a post-dispatch phase, got %q", actionError.Phase)
 	}
 	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 7*time.Second {
 		t.Fatal("click did not respect its bounded deadline")
