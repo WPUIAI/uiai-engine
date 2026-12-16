@@ -231,6 +231,11 @@ type AIProviderConfig struct {
 	APIVersion string `yaml:"api_version,omitempty"`
 	SiteURL    string `yaml:"site_url,omitempty"`
 	SiteName   string `yaml:"site_name,omitempty"`
+	// Local marks an OpenAI-compatible endpoint that runs without an API key
+	// (llama.cpp, vLLM, Ollama, etc.). When true, an empty credential is
+	// accepted and no Authorization header is sent. Loopback endpoints get
+	// the same treatment automatically even without this flag.
+	Local bool `yaml:"local,omitempty"`
 }
 
 type TwoFactorConfig struct {

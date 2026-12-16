@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -371,6 +373,34 @@ func (p *Provider) anthropicComplete(ctx context.Context, req Request) (*Respons
 	}, nil
 }
 
+// providerAllowsEmptyKey reports whether an OpenAI-compatible provider may
+// run without a credential. Two portable paths, both keyless-by-design:
+//
+//  1. The provider is explicitly marked `local: true` in config — the
+//     operator's declaration that this endpoint needs no key.
+//  2. The endpoint's host is a loopback address (127.0.0.0/8, ::1, or
+//     "localhost") — self-hosted inference servers (llama.cpp, vLLM, Ollama)
+//     on the same box accept unauthenticated requests, and requiring a
+//     fabricated key there is pure friction.
+//
+// Remote hosts still require a credential even when `local` is unset, so a
+// typo'd URL can never silently drop authentication.
+func (p *Provider) providerAllowsEmptyKey(providerName, baseURL string) bool {
+	if cfg, ok := p.cfg.AI.Providers[providerName]; ok && cfg.Local {
+		return true
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func (p *Provider) openaiComplete(ctx context.Context, req Request) (*Response, error) {
 	p.keysMu.RLock()
 	var key redactedString
@@ -407,11 +437,11 @@ func (p *Provider) openaiComplete(ctx context.Context, req Request) (*Response, 
 	key = key.clone()
 	p.keysMu.RUnlock()
 	defer key.wipe()
-	if len(key) == 0 {
-		return nil, fmt.Errorf("%s API key not configured", req.Provider)
-	}
 	if baseURL == "" {
 		baseURL = "https://api.openai.com/v1"
+	}
+	if len(key) == 0 && !p.providerAllowsEmptyKey(req.Provider, baseURL) {
+		return nil, fmt.Errorf("%s API key not configured (supply a credential, or point api_url at a loopback host / set local: true for keyless endpoints such as llama.cpp, vLLM, or Ollama)", req.Provider)
 	}
 
 	if req.Provider == "minimax" && req.ImageBase64 != "" {
@@ -458,7 +488,9 @@ func (p *Provider) openaiComplete(ctx context.Context, req Request) (*Response, 
 	if err != nil {
 		return nil, err
 	}
-	httpReq.Header.Set("Authorization", "Bearer "+key.value())
+	if len(key) > 0 {
+		httpReq.Header.Set("Authorization", "Bearer "+key.value())
+	}
 	if req.Provider == "openrouter" {
 		httpReq.Header.Set("HTTP-Referer", "https://wpuiai.com")
 		httpReq.Header.Set("X-Title", "WPUIAI AI Cloud")
