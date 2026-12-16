@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -257,18 +258,27 @@ func localAuthTokens() []string {
 
 func (a *Authenticator) validateLicense(key string) (*Identity, error) {
 	cacheKey := "lic:" + key
+	var stale *cachedResult
 	if v, ok := a.cache.Load(cacheKey); ok {
 		cr := v.(*cachedResult)
 		if time.Now().Before(cr.expiry) {
 			return cr.identity, cr.err
 		}
-		a.cache.Delete(cacheKey)
+		stale = cr
 	}
 
 	url := a.cfg.RESTURL("license/validate")
 	body := fmt.Sprintf(`{"license_key":"%s"}`, key)
 	resp, err := httpPost(url, body, a.cfg.WordPress.WebhookSecret)
 	if err != nil {
+		// Endpoint unreachable: serve the last validated identity instead of
+		// hard-failing, so a previously licensed deployment keeps working
+		// while the authority is down (offline/self-hosted resilience).
+		if stale != nil && stale.identity != nil {
+			log.Printf("[auth] WARNING: license endpoint unreachable — serving cached identity past TTL")
+			return stale.identity, nil
+		}
+		a.cache.Delete(cacheKey)
 		return nil, fmt.Errorf("license validation failed: %w", err)
 	}
 
@@ -301,18 +311,27 @@ func (a *Authenticator) validateLicense(key string) (*Identity, error) {
 
 func (a *Authenticator) validateAPIKey(key string) (*Identity, error) {
 	cacheKey := "api:" + key
+	var stale *cachedResult
 	if v, ok := a.cache.Load(cacheKey); ok {
 		cr := v.(*cachedResult)
 		if time.Now().Before(cr.expiry) {
 			return cr.identity, cr.err
 		}
-		a.cache.Delete(cacheKey)
+		stale = cr
 	}
 
 	url := a.cfg.RESTURL("keys/validate")
 	body := fmt.Sprintf(`{"api_key":"%s"}`, key)
 	resp, err := httpPost(url, body, a.cfg.WordPress.WebhookSecret)
 	if err != nil {
+		// Endpoint unreachable: serve the last validated identity instead of
+		// hard-failing, so a previously valid key keeps working while the
+		// authority is down (offline/self-hosted resilience).
+		if stale != nil && stale.identity != nil {
+			log.Printf("[auth] WARNING: key validation endpoint unreachable — serving cached identity past TTL")
+			return stale.identity, nil
+		}
+		a.cache.Delete(cacheKey)
 		return nil, fmt.Errorf("API key validation failed: %w", err)
 	}
 
