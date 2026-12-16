@@ -277,6 +277,13 @@ type VisionConfig struct {
 	// ProxyPool (#339): shared egress proxy pool consumed by per-identity
 	// proxy bindings. Empty = direct egress (historic behavior).
 	ProxyPool ProxyPoolConfig `yaml:"proxy_pool,omitempty"`
+	// PrivateContextSlots (#333): bounded provider-auth capacity in isolated
+	// contexts, separate from the vision pool's page slots. 0 disables private
+	// contexts; a negative value is treated as 0.
+	PrivateContextSlots int `yaml:"private_context_slots,omitempty"`
+	// PrivateContextTTL bounds a private-context reservation when the caller
+	// does not set an explicit expiry.
+	PrivateContextTTL time.Duration `yaml:"private_context_ttl,omitempty"`
 }
 
 // ProxyPoolConfig configures the shared egress proxy pool (#339).

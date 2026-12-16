@@ -29,6 +29,7 @@ import (
 	"github.com/WPUIAI/uiai-engine/internal/license"
 	"github.com/WPUIAI/uiai-engine/internal/media"
 	"github.com/WPUIAI/uiai-engine/internal/observability"
+	"github.com/WPUIAI/uiai-engine/internal/privatectx"
 	"github.com/WPUIAI/uiai-engine/internal/proxypool"
 	"github.com/WPUIAI/uiai-engine/internal/ratelimit"
 	"github.com/WPUIAI/uiai-engine/internal/routes"
@@ -56,7 +57,8 @@ type Engine struct {
 	presenter         desktop.DesktopPresenter
 	mediaJobs         *media.JobStore
 	captcha           *captchaPkg.Solver
-	identities        *identity.Store // #338 first-class browser identities
+	identities        *identity.Store       // #338 first-class browser identities
+	privateCtx        *privatectx.Admission // #333 provider-auth capacity in isolated contexts
 	evidenceArtifacts *evidenceartifact.Store
 	evidenceRegistry  *evidenceregistry.Manager
 	evidenceSync      *evidenceregistry.ContinuousSync
@@ -323,6 +325,18 @@ func New(cfg *config.Config) *Engine {
 		log.Printf("[identity] store unavailable: %v (identity routes disabled)", identityErr)
 	}
 
+	// #333: provider-auth capacity in isolated contexts, separate from page
+	// slots. 0 (or negative) disables private contexts; shared/public profiles
+	// fail closed for provider credentials.
+	privateSlots := cfg.Vision.PrivateContextSlots
+	if privateSlots < 0 {
+		privateSlots = 0
+	}
+	privateAdm := privatectx.NewAdmission(privateSlots, cfg.Vision.PrivateContextTTL)
+	if privateSlots > 0 {
+		log.Printf("[private] provider-auth context slots: %d (ttl=%s)", privateSlots, cfg.Vision.PrivateContextTTL)
+	}
+
 	e := &Engine{
 		cfg:               cfg,
 		router:            r,
@@ -337,6 +351,7 @@ func New(cfg *config.Config) *Engine {
 		mediaJobs:         mediaJobs,
 		captcha:           captchaSolver,
 		identities:        identityStore,
+		privateCtx:        privateAdm,
 		evidenceArtifacts: evidenceArtifacts,
 		evidenceRegistry:  evidenceRegistry,
 		evidenceSync:      evidenceSync,
@@ -522,6 +537,10 @@ func (e *Engine) mountRoutes() {
 	// #339/#341: egress proxy pool health + endpoints.
 	r.Route("/api/proxy-pool", func(r chi.Router) {
 		routes.MountProxyPoolRoutes(r, e.sessions)
+	})
+	// #333: provider-auth private-context capacity (separate from page slots).
+	r.Route("/api/private-contexts", func(r chi.Router) {
+		routes.MountPrivateContextRoutes(r, e.privateCtx)
 	})
 
 	r.Route("/api/session", func(r chi.Router) {
