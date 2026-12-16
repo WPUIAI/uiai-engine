@@ -350,6 +350,9 @@ func browserHealthPayload(pool vision.PoolSource, visionEnabled bool, sessions *
 		"browser_count":       stats["browser_count"],
 		"alive_browsers":      stats["alive_browsers"],
 		"pools":               stats["pools"],
+		// #349: effective user-agent source + derived list so operators can see
+		// whether the pool UA is pinned, derived from the live browser, or default.
+		"user_agent":          stats["user_agent"],
 		"current_capacity":    currentCapacity,
 		"historical_pressure": historicalPressure,
 		"diagnostics_enabled": true,

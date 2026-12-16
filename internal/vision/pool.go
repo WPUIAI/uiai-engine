@@ -595,7 +595,7 @@ func (p *Pool) getPagePrio(interactive bool) (*rod.Page, error) {
 
 	p.mu.Lock()
 	if p.created < p.maxPages {
-		page, err := newPoolPage(p.browser, p.stealthForNewPage())
+		page, err := newPoolPage(p.browser, p.stealthForNewPageLocked())
 		if err != nil {
 			// Browser connection might be dead
 			if strings.Contains(err.Error(), "closed") || strings.Contains(err.Error(), "EOF") {
@@ -746,6 +746,13 @@ func (p *Pool) refreshDerivedUserAgent(browser *rod.Browser) {
 func (p *Pool) stealthForNewPage() StealthOptions {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.stealthForNewPageLocked()
+}
+
+// stealthForNewPageLocked is stealthForNewPage for callers that already hold
+// p.mu. Go mutexes are not reentrant, so the on-demand page path in getPagePrio
+// (which holds p.mu across newPoolPage) must use this variant or it deadlocks.
+func (p *Pool) stealthForNewPageLocked() StealthOptions {
 	st := p.stealth
 	if len(p.derivedUAs) > 0 {
 		st.UserAgents = p.derivedUAs
@@ -1350,6 +1357,11 @@ func (p *Pool) Stats() map[string]any {
 	if len(p.derivedUAs) > 0 {
 		effectiveUAs = p.derivedUAs
 	}
+	// #349: report "unknown" rather than the zero value before first launch.
+	uaSource := string(p.userAgentSrc)
+	if uaSource == "" {
+		uaSource = string(userAgentSourceUnknown)
+	}
 
 	stats := map[string]any{
 		"max_pages":        p.maxPages,
@@ -1381,7 +1393,7 @@ func (p *Pool) Stats() map[string]any {
 		},
 		// #349: effective user-agent source + list for diagnostics.
 		"user_agent": map[string]any{
-			"source":       string(p.userAgentSrc),
+			"source":       uaSource,
 			"chrome_major": p.browserMajor,
 			"derived":      len(p.derivedUAs) > 0,
 			"user_agents":  effectiveUAs,

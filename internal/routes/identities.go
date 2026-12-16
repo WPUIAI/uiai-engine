@@ -1,15 +1,33 @@
 package routes
 
 import (
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/WPUIAI/uiai-engine/internal/identity"
 	"github.com/go-chi/chi/v5"
 )
+
+// newIdentitySeed returns a positive random seed for identities created
+// without an explicit one. The seed is persisted (and exported), so an
+// auto-seeded identity stays reproducible like a pinned one.
+func newIdentitySeed() int64 {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return time.Now().UnixNano()
+	}
+	seed := int64(binary.BigEndian.Uint64(b[:]) >> 1) // keep positive
+	if seed == 0 {
+		seed = 1
+	}
+	return seed
+}
 
 // MountIdentityRoutes exposes the first-class identity store (#338): CRUD,
 // export/import (the #81-style restart-survival path), and per-identity
@@ -53,6 +71,11 @@ func MountIdentityRoutes(r chi.Router, store *identity.Store) {
 		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error(), "code": "identity_import_invalid"})
 			return
+		}
+		// #338 ergonomics: generate a seed when the caller did not provide one;
+		// the seed is persisted, so determinism is preserved.
+		if id.Seed == 0 {
+			id.Seed = newIdentitySeed()
 		}
 		if err := id.Validate(); err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error(), "code": "identity_invalid"})

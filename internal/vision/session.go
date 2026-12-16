@@ -618,6 +618,15 @@ func (sm *SessionManager) openOnceScoped(url string, width, height int, scope Sc
 // page acquisition and release; sessions keep full lifecycle (TTL, caps,
 // diagnostics) regardless of origin.
 func (sm *SessionManager) openOnceWithSource(source PoolSource, url string, width, height int, scope ScopeRef) (*Session, *SnapResult, error) {
+	// Default the viewport like every other open path; without this an identity
+	// session opened without explicit dimensions lands on 0x0 and its screenshot
+	// evidence fails to assemble (zero-width/height).
+	if width <= 0 {
+		width = 1280
+	}
+	if height <= 0 {
+		height = 800
+	}
 	// #335: keep the target-transition window SHORT — admit the target and
 	// register the session under the lock, then navigate OUTSIDE it. The old
 	// shape held the RLock across the whole navigation (up to 18s), so the
