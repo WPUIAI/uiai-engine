@@ -102,6 +102,13 @@ type Provider struct {
 	client    *http.Client
 	models    []ProviderModel // populated from WP settings
 	modelsMu  sync.RWMutex
+
+	// #348: WP-authority ("cloud") status for offline-first visibility. Guarded
+	// by authorityMu; never held while acquiring keysMu (ordering is one-way).
+	authorityMu       sync.Mutex
+	authorityState    string // pending|reachable|degraded|unreachable|skipped
+	authorityLastSync time.Time
+	authorityLastCode int // last HTTP status seen from ai-settings (0 = none)
 }
 
 // AvailableModels returns the model list built from WP settings.
@@ -112,19 +119,78 @@ func (p *Provider) AvailableModels() []ProviderModel {
 	return p.models
 }
 
+// AuthorityBootstrapTimeout (#348) bounds the background startup authority
+// fetch so a dark WP cloud can never delay engine boot. The first AI call
+// lazily retries via ensureKeysContext if this fetch has not landed yet.
+const AuthorityBootstrapTimeout = 3 * time.Second
+
 func NewProvider(cfg *config.Config) *Provider {
 	prov := &Provider{
-		cfg:     cfg,
-		keysTTL: time.Duration(cfg.WordPress.CacheTTL) * time.Second,
-		client:  &http.Client{Timeout: 120 * time.Second},
+		cfg:            cfg,
+		keysTTL:        time.Duration(cfg.WordPress.CacheTTL) * time.Second,
+		client:         &http.Client{Timeout: 120 * time.Second},
+		authorityState: "pending",
 	}
-	// Eagerly fetch settings from WP on startup so default provider/model
-	// are available before the first AI call.
-	if err := prov.ensureKeys(); err != nil {
-		log.Printf("[ai] WARNING: failed to fetch WP settings on startup: %v", err)
-		log.Printf("[ai] AI calls will fail until WP settings are reachable")
+	// #348 offline-first startup: never block engine boot on the WP authority.
+	// This used to call ensureKeys() synchronously with a 120s client, so a
+	// blackholed wpuiai.com delayed /health and the first session by tens of
+	// seconds. Now offline_first skips the round-trip entirely; otherwise the
+	// fetch runs in the background with a bounded budget, and the first AI call
+	// lazily retries if it has not landed yet.
+	if cfg.WordPress.OfflineFirst {
+		prov.setAuthority("skipped", 0)
+		log.Printf("[ai] offline_first=true: skipping WP-authority round-trips; using local/env credentials")
+	} else {
+		go prov.bootstrapAuthority()
 	}
 	return prov
+}
+
+// bootstrapAuthority performs the startup ai-settings fetch in the background
+// with a bounded budget (#348); it never blocks boot.
+func (p *Provider) bootstrapAuthority() {
+	ctx, cancel := context.WithTimeout(context.Background(), AuthorityBootstrapTimeout)
+	defer cancel()
+	if err := p.ensureKeysContext(ctx); err != nil {
+		p.setAuthority("unreachable", 0)
+		log.Printf("[ai] WARNING: startup WP-settings fetch failed: %v — using env/local credentials; will retry on first AI call", err)
+		return
+	}
+	log.Printf("[ai] startup WP-settings fetch completed (authority state: %s)", p.getAuthorityState())
+}
+
+func (p *Provider) setAuthority(state string, code int) {
+	p.authorityMu.Lock()
+	defer p.authorityMu.Unlock()
+	p.authorityState = state
+	p.authorityLastCode = code
+	if state == "reachable" {
+		p.authorityLastSync = p.credentialTime()
+	}
+}
+
+func (p *Provider) getAuthorityState() string {
+	p.authorityMu.Lock()
+	defer p.authorityMu.Unlock()
+	return p.authorityState
+}
+
+// AuthorityStatus reports WP-authority reachability for /health (#348) so an
+// operator can tell a degraded engine from a healthy one at a glance.
+func (p *Provider) AuthorityStatus() map[string]any {
+	p.authorityMu.Lock()
+	state, code, lastSync := p.authorityState, p.authorityLastCode, p.authorityLastSync
+	p.authorityMu.Unlock()
+	out := map[string]any{
+		"offline_first": p.cfg.WordPress.OfflineFirst,
+		"state":         state,
+		"last_status":   code,
+		"url":           p.cfg.RESTURL("ai-settings"),
+	}
+	if !lastSync.IsZero() {
+		out["last_sync"] = lastSync.UTC().Format(time.RFC3339)
+	}
+	return out
 }
 
 func (p *Provider) Complete(ctx context.Context, req Request) (*Response, error) {
@@ -610,6 +676,20 @@ func (p *Provider) ensureKeysContext(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// #348: offline-first — zero outbound authority calls. Use local/env
+	// credentials; loadKeysFromEnvLocked stamps fetchedAt so the snapshot goes
+	// fresh and later calls short-circuit here without any HTTP.
+	if p.cfg.WordPress.OfflineFirst {
+		p.keysMu.Lock()
+		if p.credentialCacheFreshLocked() {
+			p.keysMu.Unlock()
+			return nil
+		}
+		p.clearCredentialSnapshotLocked()
+		p.loadKeysFromEnvLocked()
+		p.keysMu.Unlock()
+		return nil
+	}
 	p.keysMu.RLock()
 	if p.credentialCacheFreshLocked() {
 		p.keysMu.RUnlock()
@@ -643,6 +723,7 @@ func (p *Provider) ensureKeysContext(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		p.setAuthority("unreachable", 0)
 		// URL/header/transport errors may contain credentials; never wrap them.
 		return fmt.Errorf("credential settings transport failed")
 	}
@@ -685,12 +766,14 @@ func (p *Provider) ensureKeysContext(ctx context.Context) error {
 		return errCredentialCacheInvalidated
 	}
 	if resp.StatusCode != 200 {
+		p.setAuthority("degraded", resp.StatusCode)
 		log.Printf("[ai] WARNING: WP /ai-settings returned HTTP %d — falling back to env vars", resp.StatusCode)
 		p.loadKeysFromEnvLocked()
 		return nil
 	}
 
 	if decodeErr != nil {
+		p.setAuthority("degraded", resp.StatusCode)
 		log.Printf("[ai] WARNING: WP /ai-settings returned invalid JSON — falling back to env vars")
 		p.loadKeysFromEnvLocked()
 		return nil
@@ -771,6 +854,7 @@ func (p *Provider) ensureKeysContext(ctx context.Context) error {
 	p.modelsMu.Unlock()
 	log.Printf("[ai] loaded %d available models from WP settings", len(models))
 
+	p.setAuthority("reachable", resp.StatusCode)
 	return nil
 }
 

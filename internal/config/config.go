@@ -218,6 +218,11 @@ type WordPressConfig struct {
 	RESTNamespace string `yaml:"rest_namespace"`
 	WebhookSecret string `yaml:"webhook_secret"`
 	CacheTTL      int    `yaml:"cache_ttl"`
+	// OfflineFirst (#348) skips all WP-authority round-trips (ai-settings and
+	// the license/key validation the auth layer performs) and uses local/env
+	// credentials instead. For self-hosted deployments with no egress to
+	// wpuiai.com. Loopback is implicitly offline-first.
+	OfflineFirst bool `yaml:"offline_first"`
 }
 
 type AIConfig struct {

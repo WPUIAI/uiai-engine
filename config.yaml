@@ -19,6 +19,13 @@ wordpress:
   rest_namespace: "wpuiai-ai-cloud/v1"
   webhook_secret: "${WEBHOOK_SECRET}"
   cache_ttl: 0  # 5 minutes
+  # offline_first: true makes the engine treat the WordPress authority as
+  # dark: no ai-settings fetch, no license/key validation round-trips. The
+  # engine still boots (and serves AI from env credentials) even if the
+  # authority is unreachable; cached identities are served past TTL, uncached
+  # license/API-key callers get a clear skip error, and loopback callers are
+  # unaffected. Set this for self-hosted / no-egress deployments.
+  # offline_first: false
 
 ai:
   # default_model and default_provider are read from WP admin settings

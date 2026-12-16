@@ -267,6 +267,17 @@ func (a *Authenticator) validateLicense(key string) (*Identity, error) {
 		stale = cr
 	}
 
+	// #348: offline_first never calls the authority. Serve a cached identity
+	// if we have one; otherwise there is nothing to validate against, so fail
+	// with a clear reason. Loopback callers are unaffected — the middleware
+	// lets them through without auth.
+	if a.cfg.WordPress.OfflineFirst {
+		if stale != nil && stale.identity != nil {
+			return stale.identity, nil
+		}
+		return nil, &AuthFailure{Reason: ReasonUnknownLicense, Msg: "license validation skipped: offline_first is enabled and no cached identity is available"}
+	}
+
 	url := a.cfg.RESTURL("license/validate")
 	body := fmt.Sprintf(`{"license_key":"%s"}`, key)
 	resp, err := httpPost(url, body, a.cfg.WordPress.WebhookSecret)
@@ -318,6 +329,16 @@ func (a *Authenticator) validateAPIKey(key string) (*Identity, error) {
 			return cr.identity, cr.err
 		}
 		stale = cr
+	}
+
+	// #348: offline_first never calls the authority. Serve a cached identity
+	// if we have one; otherwise fail with a clear reason (loopback callers are
+	// unaffected — the middleware lets them through without auth).
+	if a.cfg.WordPress.OfflineFirst {
+		if stale != nil && stale.identity != nil {
+			return stale.identity, nil
+		}
+		return nil, &AuthFailure{Reason: ReasonInvalidAPIKey, Msg: "API key validation skipped: offline_first is enabled and no cached identity is available"}
 	}
 
 	url := a.cfg.RESTURL("keys/validate")
