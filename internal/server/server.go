@@ -158,8 +158,10 @@ func New(cfg *config.Config) *Engine {
 			}
 		}
 	}
-	// Pool-session stealth — explicit opt-in via captcha.stealth.apply_to_sessions.
-	poolStealth := vision.StealthFromYAML(cfg.Captcha.Stealth)
+	// Pool-session stealth — #351: stealth is ON by default for agent browsers.
+	// apply_to_sessions defaults to true; opt out with apply_to_sessions: false
+	// for deterministic mode (raw fingerprint).
+	poolStealth := vision.StealthFromYAML(vision.StealthWithShippedDefaults(cfg.Captcha.Stealth))
 	captchaSolver := captchaPkg.NewSolver(aiProvider, captchaCfg)
 
 	// Vision pool (Rod/Chromium) — optional, degrades gracefully.

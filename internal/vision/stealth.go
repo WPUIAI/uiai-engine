@@ -371,10 +371,28 @@ func UserAgentOverride(ua string) *proto.NetworkSetUserAgentOverride {
 	return ov
 }
 
+// StealthWithShippedDefaults returns the effective captcha.stealth map for an
+// agent browser. Per #351, stealth is the SHIPPED DEFAULT: apply_to_sessions
+// defaults to true unless the operator set it explicitly. An explicit false is
+// the deterministic-mode opt-out and is preserved untouched. The input map is
+// never mutated; a nil/absent value yields {apply_to_sessions:true}.
+func StealthWithShippedDefaults(m map[string]any) map[string]any {
+	if _, ok := m["apply_to_sessions"].(bool); ok {
+		return m
+	}
+	out := make(map[string]any, len(m)+1)
+	for k, v := range m {
+		out[k] = v
+	}
+	out["apply_to_sessions"] = true
+	return out
+}
+
 // StealthFromYAML converts the captcha.stealth YAML map into pool-session
-// options. Patching ordinary sessions is an explicit opt-in: the stealth map
-// must set apply_to_sessions: true. Absent or nil maps leave pool pages
-// untouched.
+// options. It is a PURE converter: patching ordinary sessions requires an
+// explicit apply_to_sessions: true (absent or nil maps leave pool pages
+// untouched). Callers that want the shipped stealth-on default apply
+// StealthWithShippedDefaults first.
 func StealthFromYAML(m map[string]any) StealthOptions {
 	if m == nil {
 		return StealthOptions{}
