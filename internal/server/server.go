@@ -24,6 +24,7 @@ import (
 	"github.com/WPUIAI/uiai-engine/internal/epwadelivery"
 	"github.com/WPUIAI/uiai-engine/internal/evidenceartifact"
 	"github.com/WPUIAI/uiai-engine/internal/evidenceregistry"
+	"github.com/WPUIAI/uiai-engine/internal/identity"
 	"github.com/WPUIAI/uiai-engine/internal/intelligence"
 	"github.com/WPUIAI/uiai-engine/internal/license"
 	"github.com/WPUIAI/uiai-engine/internal/media"
@@ -54,6 +55,7 @@ type Engine struct {
 	presenter         desktop.DesktopPresenter
 	mediaJobs         *media.JobStore
 	captcha           *captchaPkg.Solver
+	identities        *identity.Store // #338 first-class browser identities
 	evidenceArtifacts *evidenceartifact.Store
 	evidenceRegistry  *evidenceregistry.Manager
 	evidenceSync      *evidenceregistry.ContinuousSync
@@ -296,6 +298,13 @@ func New(cfg *config.Config) *Engine {
 		}
 	}
 
+	// #338: first-class identity store — durable, exportable fingerprint/
+	// locale/timezone/proxy bundles sessions present via POST /api/session.
+	identityStore, identityErr := identity.NewStore(filepath.Join(cfg.Storage.DataDir, "identities"))
+	if identityErr != nil {
+		log.Printf("[identity] store unavailable: %v (identity routes disabled)", identityErr)
+	}
+
 	e := &Engine{
 		cfg:               cfg,
 		router:            r,
@@ -309,6 +318,7 @@ func New(cfg *config.Config) *Engine {
 		presenter:         presenter,
 		mediaJobs:         mediaJobs,
 		captcha:           captchaSolver,
+		identities:        identityStore,
 		evidenceArtifacts: evidenceArtifacts,
 		evidenceRegistry:  evidenceRegistry,
 		evidenceSync:      evidenceSync,
@@ -487,11 +497,15 @@ func (e *Engine) mountRoutes() {
 		routes.MountBudgetRoutes(r)
 	})
 	routes.MountFocusaEvents(r) // C-010-02
+	// #338: first-class identity CRUD + export/import.
+	r.Route("/api/identities", func(r chi.Router) {
+		routes.MountIdentityRoutes(r, e.identities)
+	})
 
 	r.Route("/api/session", func(r chi.Router) {
 		r.Use(routes.CostMiddleware)                 // C-010-05 innermost-instrumented
 		r.Use(routes.WithDeadline(45 * time.Second)) // C-010-04
-		routes.MountSessionRoutes(r, e.cfg, e.sessions, e.captcha)
+		routes.MountSessionRoutes(r, e.cfg, e.sessions, e.identities, e.captcha)
 		routes.MountSessionPresentationRoute(r, e.presenter)
 	})
 	// #143: attach to an operator-owned, already-running browser over CDP.

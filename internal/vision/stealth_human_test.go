@@ -75,7 +75,9 @@ func TestStealthEvalJSPreservesRTCAndFiltersPrivateCandidates(t *testing.T) {
 	if !strings.Contains(js, "RTCPeerConnection.prototype") || !strings.Contains(js, "icecandidate") {
 		t.Fatal("stealth must wrap icecandidate event delivery")
 	}
-	for _, priv := range []string{"127.", "10.", "192.168.", "169.254.", "::1"} {
+	// The filter is a regex; check its distinctive fragments rather than
+	// literal dotted strings.
+	for _, priv := range []string{"127(?:", "10(?:", "192\\.168(?:", "172\\.(?:", "169\\.254(?:", "::1"} {
 		if !strings.Contains(js, priv) {
 			t.Fatalf("private candidate filter missing %s", priv)
 		}

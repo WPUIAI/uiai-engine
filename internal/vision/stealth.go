@@ -41,6 +41,12 @@ type StealthOptions struct {
 	// session identity and distinct across identities.
 	IdentitySeed uint64
 
+	// HardwareCores/MemoryGB are explicit values from a first-class identity
+	// (#338). When > 0 they win over the seed-derived section-8 randomness,
+	// so stealth reads the identity's machine spec instead of a preset.
+	HardwareCores int
+	MemoryGB      int
+
 	// Timezone is an optional IANA zone reported to pages (Intl resolvedOptions
 	// + Date.getTimezoneOffset) so the browser clock agrees with the identity's
 	// geography (#346 90d). Empty keeps the host timezone. Invalid zones are
@@ -93,6 +99,8 @@ func (s StealthOptions) StealthEvalJS() string {
 	js := strings.ReplaceAll(stealthEvalJSBody, "__STEALTH_SEED__", fmt.Sprintf("%d", s.IdentitySeed))
 	js = strings.ReplaceAll(js, "__TZ_NAME__", tzName)
 	js = strings.ReplaceAll(js, "__TZ_OFFSET__", fmt.Sprintf("%d", tzOffset))
+	js = strings.ReplaceAll(js, "__HW_CORES__", fmt.Sprintf("%d", s.HardwareCores))
+	js = strings.ReplaceAll(js, "__HW_MEM__", fmt.Sprintf("%d", s.MemoryGB))
 	return js
 }
 
@@ -222,8 +230,9 @@ const stealthEvalJSBody = `
   safe(() => {
     const CORES = [4, 8, 8, 16, 16, 32];
     const MEMS = [4, 8, 8, 16, 16, 32];
-    const cores = CORES[SEED % CORES.length];
-    const mem = MEMS[(SEED >>> 3) % MEMS.length];
+    // Identity-explicit values (#338) win over seed derivation.
+    const cores = __HW_CORES__ > 0 ? __HW_CORES__ : CORES[SEED % CORES.length];
+    const mem = __HW_MEM__ > 0 ? __HW_MEM__ : MEMS[(SEED >>> 3) % MEMS.length];
     Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => cores });
     Object.defineProperty(navigator, 'deviceMemory', { get: () => mem });
     Object.defineProperty(window, 'outerWidth', { get: () => window.innerWidth });

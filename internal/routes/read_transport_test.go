@@ -17,7 +17,7 @@ import (
 func TestAdvertisedSessionOperationRoutes(t *testing.T) {
 	router := chi.NewRouter()
 	manager := vision.NewSessionManagerWithPools(nil)
-	router.Route("/api/session", func(r chi.Router) { MountSessionRoutes(r, &config.Config{}, manager) })
+	router.Route("/api/session", func(r chi.Router) { MountSessionRoutes(r, &config.Config{}, manager, nil) })
 	mounted := map[string]bool{}
 	if err := chi.Walk(router, func(method, route string, handler http.Handler, middlewares ...func(http.Handler) http.Handler) error {
 		mounted[method+" "+strings.TrimRight(route, "/")] = true
@@ -77,7 +77,7 @@ func TestReadTransportParityBrowser(t *testing.T) {
 	defer manager.Close(sess.ID)
 	router := chi.NewRouter()
 	cfg := &config.Config{Storage: config.StorageConfig{DataDir: t.TempDir()}}
-	router.Route("/api/session", func(r chi.Router) { MountSessionRoutes(r, cfg, manager) })
+	router.Route("/api/session", func(r chi.Router) { MountSessionRoutes(r, cfg, manager, nil) })
 	var firstText string
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
 		path := "/api/session/" + sess.ID + "/read"

@@ -64,7 +64,7 @@ func TestFillOTPRoundTripBrowser(t *testing.T) {
 	}
 
 	router := chi.NewRouter()
-	MountSessionRoutes(router, fillOTPTestConfig(), manager)
+	MountSessionRoutes(router, fillOTPTestConfig(), manager, nil)
 
 	// Ordinary ops stay blocked; fill_otp is admitted while pending.
 	blocked := httptest.NewRecorder()
@@ -155,7 +155,7 @@ func TestFillOTPForcedWindowBoundaryBrowser(t *testing.T) {
 	}
 
 	router := chi.NewRouter()
-	MountSessionRoutes(router, fillOTPTestConfig(), manager)
+	MountSessionRoutes(router, fillOTPTestConfig(), manager, nil)
 	resolved := httptest.NewRecorder()
 	router.ServeHTTP(resolved, httptest.NewRequest("POST", "/"+session.ID+"/fill_otp",
 		strings.NewReader(`{"selector":"#otp","profile":"probe","floor_s":3}`)))

@@ -28,7 +28,7 @@ func TestActorPropagationAcrossAuditSurfaces(t *testing.T) {
 	manager := vision.NewSessionManager(pool)
 	defer manager.CloseAll()
 	router := chi.NewRouter()
-	MountSessionRoutes(router, &config.Config{Storage: config.StorageConfig{DataDir: t.TempDir()}}, manager)
+	MountSessionRoutes(router, &config.Config{Storage: config.StorageConfig{DataDir: t.TempDir()}}, manager, nil)
 
 	opened := httptest.NewRecorder()
 	router.ServeHTTP(opened, httptest.NewRequest("POST", "/",

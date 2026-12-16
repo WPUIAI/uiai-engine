@@ -35,7 +35,7 @@ func TestPacingHTTPProfileSequenceAndAuthGuard(t *testing.T) {
 	router := chi.NewRouter()
 	cfg := &config.Config{}
 	isolateEvidencePublicationStorage(t, cfg)
-	MountSessionRoutes(router, cfg, manager)
+	MountSessionRoutes(router, cfg, manager, nil)
 	call := func(action, body string) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, httptest.NewRequest("POST", "/"+session.ID+"/"+action, bytes.NewBufferString(body)))

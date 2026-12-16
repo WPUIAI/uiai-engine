@@ -15,6 +15,7 @@ import (
 
 	"github.com/WPUIAI/uiai-engine/internal/evidencepwa"
 	"github.com/WPUIAI/uiai-engine/internal/focusapacket"
+	"github.com/WPUIAI/uiai-engine/internal/identity"
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/input"
 	"github.com/go-rod/rod/lib/proto"
@@ -123,6 +124,10 @@ type Session struct {
 	// (actor/owner/origin/purpose/expiry) under which the page entered the
 	// store. Nil for pool-opened sessions.
 	Lease *ExternalLease `json:"lease,omitempty"`
+	// Identity is the first-class browser identity this session presents
+	// (#338): UA/locale/timezone/hardware/proxy bindings. Nil = engine
+	// defaults.
+	Identity *identity.Identity `json:"identity,omitempty"`
 
 	external          bool // #335: registered via RegisterExternalPage; close destroys the page
 	page              *rod.Page
@@ -152,9 +157,9 @@ type Session struct {
 // SessionManager manages persistent browser sessions.
 // Spec 104: authority-bearing singleton eliminated — sessions are indexed by (scope, id) and MaxSessions is enforced per-scope with a global cap.
 type SessionManager struct {
-	mu                sync.RWMutex
-	sessions          map[string]*Session // id → Session (Scope inside)
-	pool              PoolSource
+	mu       sync.RWMutex
+	sessions map[string]*Session // id → Session (Scope inside)
+	pool     PoolSource
 	// extraSources are additional browser target sources (e.g. captcha
 	// proxied browsers, #335) the reconciler diffs alongside the pool.
 	extraSources      []TargetSource
@@ -304,6 +309,45 @@ func (s *Session) WorkstreamKey() string {
 // New code should use OpenScoped with an explicit ScopeRef per Spec 104 §6.1.
 func (sm *SessionManager) Open(url string, width, height int) (*Session, *SnapResult, error) {
 	return sm.OpenScoped(url, width, height, DefaultHostScope())
+}
+
+// OpenWithIdentity opens a session presenting a first-class identity (#338):
+// after the standard open sequence, the identity's UA/client hints, locale,
+// timezone, and hardware spec are applied to the page (see ApplyIdentity).
+// The initial navigation already completed under engine defaults; every
+// subsequent navigation and the live document both present the identity.
+func (sm *SessionManager) OpenWithIdentity(url string, width, height int, scope ScopeRef, id *identity.Identity) (*Session, *SnapResult, error) {
+	if id == nil {
+		return sm.OpenScoped(url, width, height, scope)
+	}
+	sess, snap, err := sm.OpenScoped(url, width, height, scope)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := ApplyIdentity(sess.page, id, sm.baseStealth()); err != nil {
+		sm.Close(sess.ID)
+		return nil, nil, fmt.Errorf("apply identity %q: %w", id.ID, err)
+	}
+	// Persisted cookies/storage (#338): non-fatal — a missing jar must not
+	// brick the session, the fingerprint still applies.
+	if err := LoadIdentityState(sess, id); err != nil {
+		log.Printf("[session] %s identity state: %v", sess.ID, err)
+	}
+	sess.Identity = id
+	log.Printf("[session] %s presenting identity %s (seed=%d preset=%s)", sess.ID, id.ID, id.Seed, id.FingerprintPreset)
+	return sess, snap, nil
+}
+
+// baseStealth returns the pool's configured stealth options, when the pool
+// exposes them, so identity application can layer on top instead of replacing.
+func (sm *SessionManager) baseStealth() StealthOptions {
+	if sm == nil || sm.pool == nil {
+		return StealthOptions{}
+	}
+	if ts, ok := sm.pool.(interface{ StealthConfig() StealthOptions }); ok {
+		return ts.StealthConfig()
+	}
+	return StealthOptions{}
 }
 
 // OpenScoped creates a session under an explicit typed scope (Spec 104 §7.2).

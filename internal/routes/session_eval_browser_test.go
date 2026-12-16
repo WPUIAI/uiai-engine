@@ -37,7 +37,7 @@ func TestEvaluationHTTPFailureAndLiteralPrefixParity(t *testing.T) {
 	}
 	router := chi.NewRouter()
 	cfg := &config.Config{Storage: config.StorageConfig{DataDir: t.TempDir()}}
-	router.Route("/api/session", func(r chi.Router) { MountSessionRoutes(r, cfg, manager) })
+	router.Route("/api/session", func(r chi.Router) { MountSessionRoutes(r, cfg, manager, nil) })
 	for _, route := range []string{"eval", "eval_async"} {
 		t.Run(route, func(t *testing.T) {
 			failure := httptest.NewRecorder()

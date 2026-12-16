@@ -46,7 +46,7 @@ func TestMCPOpenRedirectCompressionAndMalformedCleanup(t *testing.T) {
 	defer manager.CloseAll()
 	router := chi.NewRouter()
 	cfg := &config.Config{Storage: config.StorageConfig{DataDir: t.TempDir()}}
-	router.Route("/api/session", func(r chi.Router) { MountSessionRoutes(r, cfg, manager) })
+	router.Route("/api/session", func(r chi.Router) { MountSessionRoutes(r, cfg, manager, nil) })
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)

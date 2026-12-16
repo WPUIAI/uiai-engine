@@ -17,6 +17,7 @@ import (
 	"github.com/WPUIAI/uiai-engine/internal/config"
 	"github.com/WPUIAI/uiai-engine/internal/evidencepwa"
 	"github.com/WPUIAI/uiai-engine/internal/focusapacket"
+	"github.com/WPUIAI/uiai-engine/internal/identity"
 	"github.com/WPUIAI/uiai-engine/internal/observability"
 	"github.com/WPUIAI/uiai-engine/internal/twofactor"
 	"github.com/WPUIAI/uiai-engine/internal/vision"
@@ -45,7 +46,7 @@ func resolveWhisperURL(cfg *config.Config) string {
 	return v
 }
 
-func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionManager, solver ...*captcha.Solver) {
+func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionManager, identities *identity.Store, solver ...*captcha.Solver) {
 	if sm == nil {
 		return
 	}
@@ -74,6 +75,7 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 			ProjectRoot  string              `json:"project_root"`
 			EvidenceRef  string              `json:"evidence_ref"`
 			ActorRef     string              `json:"actor_ref"`
+			Identity     string              `json:"identity"` // stored identity name (#338)
 		}
 		json.NewDecoder(req.Body).Decode(&body)
 
@@ -82,7 +84,22 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 			return
 		}
 
-		sess, snap, err := sm.Open(body.URL, body.Width, body.Height)
+		// #338: an optional stored identity name presents a first-class
+		// fingerprint/locale/timezone/proxy bundle instead of engine defaults.
+		var ident *identity.Identity
+		if strings.TrimSpace(body.Identity) != "" {
+			if identities == nil {
+				writeJSON(w, 400, map[string]string{"error": "identity store unavailable", "code": "identity_store_unavailable"})
+				return
+			}
+			got, ok := identities.Get(strings.TrimSpace(body.Identity))
+			if !ok {
+				writeJSON(w, 404, map[string]string{"error": fmt.Sprintf("identity %q not found", body.Identity), "code": "identity_not_found"})
+				return
+			}
+			ident = got
+		}
+		sess, snap, err := sm.OpenWithIdentity(body.URL, body.Width, body.Height, vision.DefaultHostScope(), ident)
 		if err != nil {
 			writeSessionError(w, 500, classifySessionError(err), err, sess)
 			return
@@ -1410,6 +1427,12 @@ func sessionInfoPayload(sess *vision.Session) map[string]any {
 	}
 	if sess.FocusaScope != nil {
 		out["focusa_scope"] = sess.FocusaScope
+	}
+	if sess.Identity != nil {
+		out["identity"] = sess.Identity.ID
+	}
+	if lease := sess.ExternalLeaseSnapshot(); lease != nil {
+		out["lease"] = lease
 	}
 	return out
 }

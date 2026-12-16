@@ -53,7 +53,7 @@ func TestSessionScreenshotRejectsUnknownFields(t *testing.T) {
 	router := chi.NewRouter()
 	cfg := &config.Config{}
 	isolateEvidencePublicationStorage(t, cfg)
-	MountSessionRoutes(router, cfg, manager)
+	MountSessionRoutes(router, cfg, manager, nil)
 
 	unknown := httptest.NewRecorder()
 	router.ServeHTTP(unknown, httptest.NewRequest(http.MethodPost, "/"+session.ID+"/screenshot", strings.NewReader(`{"device":"mobile"}`)))

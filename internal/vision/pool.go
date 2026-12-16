@@ -686,6 +686,10 @@ func (p *Pool) ReleasePage(page *rod.Page) {
 	p.releasePage(page)
 }
 
+// StealthConfig exposes the pool's stealth options (#338) so the session
+// layer can apply per-identity stealth on top of the pool baseline.
+func (p *Pool) StealthConfig() StealthOptions { return p.stealth }
+
 func (p *Pool) releasePage(page *rod.Page) {
 	if page == nil {
 		return

@@ -139,7 +139,7 @@ document.modelContext.registerTool({name:"show",description:"Write the message",
 	cfg := &config.Config{Storage: config.StorageConfig{DataDir: t.TempDir()}}
 	router := chi.NewRouter()
 	router.Use(auth.New(cfg).Middleware)
-	router.Route("/api/session", func(r chi.Router) { MountSessionRoutes(r, cfg, sm) })
+	router.Route("/api/session", func(r chi.Router) { MountSessionRoutes(r, cfg, sm, nil) })
 	// Use two separately authenticated principals, not actor_ref labels.
 	t.Setenv("UIAI_LOCAL_API_TOKENS", "fixture-one,fixture-two")
 	post := func(path, raw, caller, origin string, want int) map[string]any {

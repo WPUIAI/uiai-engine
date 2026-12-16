@@ -32,7 +32,7 @@ func TestSessionReadAcceptsCallerDeadline(t *testing.T) {
 	router := chi.NewRouter()
 	cfg := &config.Config{}
 	isolateEvidencePublicationStorage(t, cfg)
-	MountSessionRoutes(router, cfg, manager)
+	MountSessionRoutes(router, cfg, manager, nil)
 
 	postRead := httptest.NewRecorder()
 	router.ServeHTTP(postRead, httptest.NewRequest(http.MethodPost, "/"+session.ID+"/read", strings.NewReader(`{"max_chars":200,"timeout_ms":15000}`)))

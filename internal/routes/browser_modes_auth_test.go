@@ -37,7 +37,7 @@ func TestAuthPendingResponseOffersPrivateModeWithoutResuming(t *testing.T) {
 		t.Fatal(err)
 	}
 	router := chi.NewRouter()
-	MountSessionRoutes(router, &config.Config{}, manager)
+	MountSessionRoutes(router, &config.Config{}, manager, nil)
 	info := httptest.NewRecorder()
 	router.ServeHTTP(info, httptest.NewRequest("GET", "/"+session.ID+"/", nil))
 	if info.Code != http.StatusOK || strings.Contains(info.Body.String(), challenge.ResumeToken) || strings.Contains(info.Body.String(), "\"resume_token\"") {
