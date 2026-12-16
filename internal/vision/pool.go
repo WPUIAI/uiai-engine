@@ -57,7 +57,13 @@ type Pool struct {
 	keepAlive bool
 	// Stealth anti-detection applied to every pooled page (zero = off).
 	stealth StealthOptions
-	active  int // number of pages currently checked out
+	// #349: live-browser UA derivation. derivedUAs replaces the default UA list
+	// when the operator has not pinned user_agents; browserMajor/userAgentSrc
+	// feed diagnostics. Guarded by p.mu (written on launch/restart only).
+	browserMajor int
+	derivedUAs   []string
+	userAgentSrc userAgentSource
+	active       int // number of pages currently checked out
 	// Launch settings resolved once per pool from config/env.
 	launchSettings poolLaunchSettings
 	// Screenshot cache: avoids redundant Chrome renders
@@ -337,6 +343,11 @@ drained:
 	p.browserPID = l.PID()
 	p.failCount = 0
 
+	// #349: derive the stealth UA from the browser we actually launched (unless
+	// the operator pinned user_agents). Runs before pre-warm so warm pages carry
+	// the derived UA; restartBrowser re-runs launchBrowser, refreshing on restart.
+	p.refreshDerivedUserAgent(browser)
+
 	// Pre-warm pages so first requests don't pay page-creation cost.
 	// Bounded per-page: a hung CDP must not stall the launch path again.
 	warmCount := WarmPageCount
@@ -346,7 +357,7 @@ drained:
 	for i := 0; i < warmCount; i++ {
 		warmDone := make(chan *rod.Page, 1)
 		go func() {
-			page, err := newPoolPage(browser, p.stealth)
+			page, err := newPoolPage(browser, p.stealthForNewPage())
 			if err != nil {
 				warmDone <- nil
 				return
@@ -584,7 +595,7 @@ func (p *Pool) getPagePrio(interactive bool) (*rod.Page, error) {
 
 	p.mu.Lock()
 	if p.created < p.maxPages {
-		page, err := newPoolPage(p.browser, p.stealth)
+		page, err := newPoolPage(p.browser, p.stealthForNewPage())
 		if err != nil {
 			// Browser connection might be dead
 			if strings.Contains(err.Error(), "closed") || strings.Contains(err.Error(), "EOF") {
@@ -690,6 +701,66 @@ func (p *Pool) ReleasePage(page *rod.Page) {
 // layer can apply per-identity stealth on top of the pool baseline.
 func (p *Pool) StealthConfig() StealthOptions { return p.stealth }
 
+// refreshDerivedUserAgent detects the launched browser's Chrome major over CDP
+// and, when the operator has not pinned user_agents, records a UA list derived
+// from that version (#349). It runs on every (re)launch, so a Chrome major
+// upgrade is picked up with no code change. The CDP probe runs off p.mu; only
+// the small state assignment is locked. p.stealth is immutable after pool
+// construction, so the early reads need no lock.
+func (p *Pool) refreshDerivedUserAgent(browser *rod.Browser) {
+	if !p.stealth.Enabled() {
+		p.mu.Lock()
+		p.browserMajor, p.derivedUAs, p.userAgentSrc = 0, nil, userAgentSourceUnknown
+		p.mu.Unlock()
+		return
+	}
+	if p.stealth.UserAgentsPinned {
+		p.mu.Lock()
+		p.browserMajor, p.derivedUAs, p.userAgentSrc = 0, nil, userAgentSourcePinned
+		p.mu.Unlock()
+		return
+	}
+	if !p.stealth.RandomUserAgent {
+		p.mu.Lock()
+		p.browserMajor, p.derivedUAs, p.userAgentSrc = 0, nil, userAgentSourceDefault
+		p.mu.Unlock()
+		return
+	}
+	major, err := chromeMajorFromBrowser(browser)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err != nil || major <= 0 {
+		log.Printf("[vision] #349: browser version probe failed (%v); keeping legacy UA defaults", err)
+		p.browserMajor, p.derivedUAs, p.userAgentSrc = 0, nil, userAgentSourceDefault
+		return
+	}
+	p.browserMajor = major
+	p.derivedUAs = DerivePoolUserAgents(major)
+	p.userAgentSrc = userAgentSourceDerived
+	log.Printf("[vision] #349: derived user-agent major %d from live browser", major)
+}
+
+// stealthForNewPage returns the stealth options for a newly created pool page,
+// substituting the browser-version-derived UA list when present (#349). It
+// returns a copy, so callers never observe a torn p.stealth write.
+func (p *Pool) stealthForNewPage() StealthOptions {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.stealth
+	if len(p.derivedUAs) > 0 {
+		st.UserAgents = p.derivedUAs
+	}
+	return st
+}
+
+// UserAgentDiagnostics reports the effective pool user-agent source and the
+// detected Chrome major (#349), for the diagnostics surface.
+func (p *Pool) UserAgentDiagnostics() (source string, major int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return string(p.userAgentSrc), p.browserMajor
+}
+
 // Browser returns the running Chromium, launching it on demand (#339: the
 // session layer builds per-proxy browser contexts on top of the same
 // browser). Single-flight via launchMu, matching the keepalive prelaunch.
@@ -733,7 +804,7 @@ func (p *Pool) releasePage(page *rod.Page) {
 	p.mu.Lock()
 	browser := p.browser
 	p.mu.Unlock()
-	replacement, err := newPoolPage(browser, p.stealth)
+	replacement, err := newPoolPage(browser, p.stealthForNewPage())
 	if err != nil {
 		log.Printf("[vision] isolated page replenishment failed: %v", err)
 		p.mu.Lock()
@@ -1273,6 +1344,13 @@ func (p *Pool) Stats() map[string]any {
 	queueP95WaitMs := percentileInt64(p.queueWaitSamples, 0.95)
 	queueP99WaitMs := percentileInt64(p.queueWaitSamples, 0.99)
 
+	// #349: the effective UA list is the derived one when present, else the
+	// configured/default list.
+	effectiveUAs := p.stealth.UserAgents
+	if len(p.derivedUAs) > 0 {
+		effectiveUAs = p.derivedUAs
+	}
+
 	stats := map[string]any{
 		"max_pages":        p.maxPages,
 		"webmcp_requested": p.launchSettings.webMCP,
@@ -1300,6 +1378,13 @@ func (p *Pool) Stats() map[string]any {
 			"p99_wait_ms":   queueP99WaitMs,
 			"max_wait_ms":   atomic.LoadInt64(&p.queueWaitMaxMs),
 			"total_wait_ms": atomic.LoadInt64(&p.queueWaitTotalMs),
+		},
+		// #349: effective user-agent source + list for diagnostics.
+		"user_agent": map[string]any{
+			"source":       string(p.userAgentSrc),
+			"chrome_major": p.browserMajor,
+			"derived":      len(p.derivedUAs) > 0,
+			"user_agents":  effectiveUAs,
 		},
 	}
 	if p.cache != nil {

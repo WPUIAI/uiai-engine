@@ -14,11 +14,10 @@ import (
 // defaultPoolUserAgents is the desktop UA pool used when random_user_agent is
 // on and no explicit list is configured. Kept coherent with the client-hint
 // major so the JS-visible UA, HTTP UA, and (best-effort) UA-CH all agree.
-var defaultPoolUserAgents = []string{
-	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
-	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
-	"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
-}
+// #349: derived from the legacy default Chrome major so the version lives in
+// one place; a live pool overrides this with the version detected from the
+// launched browser (chromeMajorFromBrowser).
+var defaultPoolUserAgents = DerivePoolUserAgents(defaultChromeMajor)
 
 // StealthOptions controls anti-detection hardening applied to engine browser
 // pages. It is the single source of truth for the fingerprint patch so the
@@ -30,6 +29,12 @@ type StealthOptions struct {
 	PatchWebdriver  bool
 	RandomUserAgent bool
 	UserAgents      []string
+
+	// UserAgentsPinned is true when the operator explicitly configured
+	// user_agents (#349). A pinned list always wins; when it is false the pool
+	// derives the UA version from the live browser instead of the hardcoded
+	// default, so a Chrome upgrade needs no code change.
+	UserAgentsPinned bool
 
 	// AuthorizedTargets is an origin-prefix allowlist. When non-empty, stealth
 	// patching applies only to a page whose origin starts with one of these
@@ -420,6 +425,9 @@ func StealthFromYAML(m map[string]any) StealthOptions {
 				st.UserAgents = append(st.UserAgents, s)
 			}
 		}
+		// #349: an explicit, non-empty user_agents list is a pin and is never
+		// overridden by the derived browser version.
+		st.UserAgentsPinned = len(st.UserAgents) > 0
 	}
 	if len(st.UserAgents) == 0 {
 		st.UserAgents = defaultPoolUserAgents
