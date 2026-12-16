@@ -289,8 +289,9 @@ func New(cfg *config.Config) *Engine {
 			if perr != nil {
 				log.Printf("[proxy] egress pool disabled: %v", perr)
 			} else {
+				pp.SetDefaultScope(cfg.Vision.ProxyPool.RotationScope)
 				sessionMgr.SetProxyPool(pp)
-				log.Printf("[proxy] egress pool ready: %d endpoint(s), rotation=%s, guardrail=%d target(s), coherence=%s", len(eps), pp.Rotation(), len(cfg.Vision.ProxyPool.AuthorizedTargets), pp.CoherenceMode())
+				log.Printf("[proxy] egress pool ready: %d endpoint(s), rotation=%s, scope=%s, guardrail=%d target(s), coherence=%s", len(eps), pp.Rotation(), pp.DefaultScope(), len(cfg.Vision.ProxyPool.AuthorizedTargets), pp.CoherenceMode())
 			}
 		}
 	}

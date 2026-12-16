@@ -29,24 +29,28 @@ const (
 // deterministic derivation, so the same identity always reproduces the same
 // fingerprint; two identities with different seeds never correlate.
 type Identity struct {
-	ID                  string    `json:"id"`
-	Seed                int64     `json:"seed"`
-	FingerprintPreset   string    `json:"fingerprint_preset,omitempty"`
-	UserAgent           string    `json:"user_agent,omitempty"` // explicit pin; "" derives from preset
-	Locale              string    `json:"locale,omitempty"`
-	Languages           []string  `json:"languages,omitempty"`
-	Timezone            string    `json:"timezone,omitempty"`
-	HardwareConcurrency int       `json:"hardware_concurrency,omitempty"`
-	DeviceMemoryGB      int       `json:"device_memory_gb,omitempty"`
-	WebGLVendor         string    `json:"webgl_vendor,omitempty"`
-	WebGLRenderer       string    `json:"webgl_renderer,omitempty"`
-	CanvasProfile       string    `json:"canvas_profile,omitempty"`
-	AudioProfile        string    `json:"audio_profile,omitempty"`
-	FontsProfile        string    `json:"fonts_profile,omitempty"`
-	ProxyBinding        string    `json:"proxy_binding,omitempty"` // pool endpoint ref; "" = direct
-	CookieJarFile       string    `json:"cookie_jar_file,omitempty"`
-	StorageStateFile    string    `json:"storage_state_file,omitempty"`
-	CreatedAt           time.Time `json:"created_at"`
+	ID                  string   `json:"id"`
+	Seed                int64    `json:"seed"`
+	FingerprintPreset   string   `json:"fingerprint_preset,omitempty"`
+	UserAgent           string   `json:"user_agent,omitempty"` // explicit pin; "" derives from preset
+	Locale              string   `json:"locale,omitempty"`
+	Languages           []string `json:"languages,omitempty"`
+	Timezone            string   `json:"timezone,omitempty"`
+	HardwareConcurrency int      `json:"hardware_concurrency,omitempty"`
+	DeviceMemoryGB      int      `json:"device_memory_gb,omitempty"`
+	WebGLVendor         string   `json:"webgl_vendor,omitempty"`
+	WebGLRenderer       string   `json:"webgl_renderer,omitempty"`
+	CanvasProfile       string   `json:"canvas_profile,omitempty"`
+	AudioProfile        string   `json:"audio_profile,omitempty"`
+	FontsProfile        string   `json:"fonts_profile,omitempty"`
+	ProxyBinding        string   `json:"proxy_binding,omitempty"` // pool endpoint ref; "" = direct
+	// ProxyRotation (#340): per_request | per_session | per_identity | manual.
+	// "" defers to the pool default. A non-empty ProxyBinding always means
+	// manual pin regardless of this field.
+	ProxyRotation    string    `json:"proxy_rotation,omitempty"`
+	CookieJarFile    string    `json:"cookie_jar_file,omitempty"`
+	StorageStateFile string    `json:"storage_state_file,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 // hardwareLadders mirror the seeded hardware tables in internal/vision

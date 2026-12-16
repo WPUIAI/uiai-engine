@@ -53,6 +53,7 @@ func MountProxyPoolRoutes(r chi.Router, sm *vision.SessionManager) {
 		writeJSON(w, 200, map[string]any{
 			"configured":     true,
 			"rotation":       pp.Rotation(),
+			"default_scope":  pp.DefaultScope(),
 			"coherence_mode": pp.CoherenceMode(),
 			"endpoint_count": len(snapshot),
 			"alive_count":    aliveCount,

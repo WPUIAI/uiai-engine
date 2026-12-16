@@ -167,8 +167,11 @@ type SessionManager struct {
 	extraSources []TargetSource
 	// #339: shared egress proxy pool for per-identity proxy bindings, plus
 	// the cached per-endpoint browser-context sources built on it.
-	proxies           *proxypool.Pool
-	proxiedSources    map[string]*proxiedSource // endpoint server → source
+	proxies        *proxypool.Pool
+	proxiedSources map[string]*proxiedSource // endpoint server → source
+	// #340: last egress endpoint assigned per identity, for typed rotation
+	// envelope change detection (guarded by mu).
+	identityEgress    map[string]proxypool.Endpoint
 	reconciler        *Reconciler
 	idleSweepRunning  bool                     // guarded by mu
 	idleSweepStop     chan struct{}            // guarded by mu
@@ -326,49 +329,53 @@ func (sm *SessionManager) OpenWithIdentity(url string, width, height int, scope 
 	if id == nil {
 		return sm.OpenScoped(url, width, height, scope)
 	}
-	// #339: a proxy binding routes the session through a dedicated
-	// browser context (isolated cookies + fixed egress). Without a binding
-	// the session uses the native pool like any other open.
+	// #339/#340: egress selection. A proxy binding is a manual pin; otherwise
+	// the rotation scope (identity field, else pool default) picks an endpoint
+	// via the pool. Without a pool the session uses the native pool (direct).
 	var source PoolSource = sm.pool
 	var ep proxypool.Endpoint
-	if binding := strings.TrimSpace(id.ProxyBinding); binding != "" {
-		if sm.proxies == nil {
-			return nil, nil, fmt.Errorf("identity %q binds proxy %q but no proxy pool is configured", id.ID, binding)
-		}
+	rotationPolicy := "direct"
+	if strings.TrimSpace(id.ProxyBinding) != "" && sm.proxies == nil {
+		return nil, nil, fmt.Errorf("identity %q binds proxy %q but no proxy pool is configured", id.ID, strings.TrimSpace(id.ProxyBinding))
+	}
+	if sm.proxies != nil {
 		// #341 guardrail: rotation applies only to authorized targets. An
 		// unauthorized target egresses directly (no proxy) and is audited.
 		if !sm.proxies.TargetAuthorized(url) {
 			events.Emit("proxy.rotation_denied",
 				map[string]any{"identity": id.ID},
 				[]string{"session", "proxy"},
-				map[string]any{"identity": id.ID, "binding": binding, "url": url, "reason": "target origin not in authorized_targets"})
-			log.Printf("[session] proxy binding %q skipped for %s (not an authorized target)", binding, focusapacket.SanitizeURL(url))
+				map[string]any{"identity": id.ID, "binding": strings.TrimSpace(id.ProxyBinding), "url": url, "reason": "target origin not in authorized_targets"})
+			log.Printf("[session] proxy skipped for %s (not an authorized target)", focusapacket.SanitizeURL(url))
 		} else {
-			resolved, ok := sm.proxies.Resolve(binding)
-			if !ok {
-				return nil, nil, fmt.Errorf("identity %q proxy binding %q does not resolve (expected label, server, or proxy URL)", id.ID, binding)
+			resolved, policy, ok, rerr := sm.resolveEgress(id, url)
+			if rerr != nil {
+				return nil, nil, rerr
 			}
-			// #341 coherence: locale/TZ vs proxy egress geo.
-			if warns := proxypool.CheckCoherence(id.Locale, id.Timezone, resolved.Region); len(warns) > 0 {
-				if sm.proxies.CoherenceMode() == "block" {
-					return nil, nil, fmt.Errorf("identity %q is incoherent with proxy %s: %s", id.ID, resolved.Server, warns[0].Message)
+			rotationPolicy = policy
+			if ok {
+				// #341 coherence: locale/TZ vs proxy egress geo.
+				if warns := proxypool.CheckCoherence(id.Locale, id.Timezone, resolved.Region); len(warns) > 0 {
+					if sm.proxies.CoherenceMode() == "block" {
+						return nil, nil, fmt.Errorf("identity %q is incoherent with proxy %s: %s", id.ID, resolved.Server, warns[0].Message)
+					}
+					msgs := make([]string, 0, len(warns))
+					for _, w := range warns {
+						msgs = append(msgs, w.Message)
+						log.Printf("[session] coherence warning (%s): %s", id.ID, w.Message)
+					}
+					events.Emit("proxy.coherence_warning",
+						map[string]any{"identity": id.ID, "proxy": resolved.Server},
+						[]string{"session", "proxy"},
+						map[string]any{"identity": id.ID, "proxy": resolved.Server, "region": resolved.Region, "warnings": msgs})
 				}
-				msgs := make([]string, 0, len(warns))
-				for _, w := range warns {
-					msgs = append(msgs, w.Message)
-					log.Printf("[session] coherence warning (%s): %s", id.ID, w.Message)
+				ep = resolved
+				src, err := sm.proxiedSourceFor(ep)
+				if err != nil {
+					return nil, nil, err
 				}
-				events.Emit("proxy.coherence_warning",
-					map[string]any{"identity": id.ID, "proxy": resolved.Server},
-					[]string{"session", "proxy"},
-					map[string]any{"identity": id.ID, "proxy": resolved.Server, "region": resolved.Region, "warnings": msgs})
+				source = src
 			}
-			ep = resolved
-			src, err := sm.proxiedSourceFor(ep)
-			if err != nil {
-				return nil, nil, err
-			}
-			source = src
 		}
 	}
 	sess, snap, err := sm.openOnceWithSource(source, url, width, height, scope)
@@ -390,11 +397,76 @@ func (sm *SessionManager) OpenWithIdentity(url string, width, height int, scope 
 	sess.Identity = id
 	if ep.Server != "" {
 		sm.proxies.MarkResult(ep.Server, true, 0)
-		log.Printf("[session] %s presenting identity %s (seed=%d preset=%s proxy=%s)", sess.ID, id.ID, id.Seed, id.FingerprintPreset, ep.Server)
+		// #340 typed rotation envelope: the agent is told the session's egress
+		// (and whether the identity's endpoint flipped), so a mid-session IP
+		// change can trigger re-auth without lost ops (cursor-resumable stream).
+		sm.mu.Lock()
+		if sm.identityEgress == nil {
+			sm.identityEgress = map[string]proxypool.Endpoint{}
+		}
+		prev, hadPrev := sm.identityEgress[id.ID]
+		rotated := hadPrev && prev.Server != ep.Server
+		sm.identityEgress[id.ID] = ep
+		sm.mu.Unlock()
+		prevServer := ""
+		if hadPrev {
+			prevServer = prev.Server
+		}
+		events.Emit("proxy.rotated",
+			map[string]any{"session": sess.ID, "identity": id.ID},
+			[]string{"session", "proxy"},
+			map[string]any{
+				"session_id":      sess.ID,
+				"identity":        id.ID,
+				"server":          ep.Server,
+				"label":           ep.Label,
+				"region":          ep.Region,
+				"policy":          rotationPolicy,
+				"rotated":         rotated,
+				"previous_server": prevServer,
+			})
+		log.Printf("[session] %s presenting identity %s (seed=%d preset=%s proxy=%s policy=%s rotated=%v)", sess.ID, id.ID, id.Seed, id.FingerprintPreset, ep.Server, rotationPolicy, rotated)
 	} else {
 		log.Printf("[session] %s presenting identity %s (seed=%d preset=%s)", sess.ID, id.ID, id.Seed, id.FingerprintPreset)
 	}
 	return sess, snap, nil
+}
+
+// resolveEgress picks the egress endpoint for an identity under the active
+// rotation scope (#340): a non-empty binding is a manual pin; otherwise the
+// identity's ProxyRotation (else the pool default scope) decides. Returns the
+// endpoint, the effective policy label, whether an endpoint was resolved, and
+// any hard error.
+func (sm *SessionManager) resolveEgress(id *identity.Identity, url string) (proxypool.Endpoint, string, bool, error) {
+	if binding := strings.TrimSpace(id.ProxyBinding); binding != "" {
+		resolved, ok := sm.proxies.Resolve(binding)
+		if !ok {
+			return proxypool.Endpoint{}, "manual", false, fmt.Errorf("identity %q proxy binding %q does not resolve (expected label, server, or proxy URL)", id.ID, binding)
+		}
+		return resolved, "manual", true, nil
+	}
+	scope := strings.TrimSpace(id.ProxyRotation)
+	if scope == "" {
+		scope = sm.proxies.DefaultScope()
+	}
+	if scope == "" {
+		return proxypool.Endpoint{}, "direct", false, nil // no rotation configured
+	}
+	switch scope {
+	case "per_identity":
+		ep, ok := sm.proxies.AssignSticky("identity:" + id.ID)
+		return ep, scope, ok, nil
+	case "per_session", "per_request":
+		// A session binds to one browser context, so per-request rotation
+		// degrades to per-open assignment; both rotate across sessions.
+		ep, err := sm.proxies.Assign("")
+		if err != nil {
+			return proxypool.Endpoint{}, scope, false, err
+		}
+		return ep, scope, true, nil
+	default:
+		return proxypool.Endpoint{}, scope, false, fmt.Errorf("unknown rotation scope %q", scope)
+	}
 }
 
 // SetProxyPool attaches the shared egress proxy pool (#339) consumed by

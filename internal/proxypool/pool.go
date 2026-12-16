@@ -73,6 +73,10 @@ type Pool struct {
 	// coherenceMode: "warn" (default) logs/surfaces locale-vs-geo mismatches;
 	// "block" makes OpenWithIdentity refuse an incoherent identity+proxy pair.
 	coherenceMode string
+	// defaultScope (#340): rotation scope applied to identities without an
+	// explicit binding — "", "per_session", "per_identity", "per_request".
+	// Empty = no automatic rotation (historict direct-egress behavior).
+	defaultScope string
 }
 
 // New validates and constructs a pool. Empty endpoints are rejected; duplicate
@@ -276,6 +280,77 @@ func (p *Pool) Rotation() string { return p.rotation }
 
 // CoherenceMode reports the locale/TZ-vs-geo policy ("warn" or "block").
 func (p *Pool) CoherenceMode() string { return p.coherenceMode }
+
+// SetDefaultScope sets the rotation scope applied to identities without an
+// explicit binding (#340). Empty disables automatic rotation.
+func (p *Pool) SetDefaultScope(scope string) {
+	switch scope {
+	case "", "per_session", "per_identity", "per_request":
+		p.mu.Lock()
+		p.defaultScope = scope
+		p.mu.Unlock()
+	}
+}
+
+// DefaultScope reports the configured automatic-rotation scope.
+func (p *Pool) DefaultScope() string { return p.defaultScope }
+
+// AssignSticky returns the endpoint permanently bound to key, creating the
+// binding on first use via the pool rotation strategy (skipping evicted
+// endpoints). Unlike Assign under a non-sticky policy, the binding persists
+// for the key's lifetime — this is the per-identity sticky rotation primitive
+// (#340). Fails open to the least-failed endpoint when all are evicted.
+func (p *Pool) AssignSticky(key string) (Endpoint, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.eps) == 0 {
+		return Endpoint{}, false
+	}
+	now := time.Now()
+	// Already bound and still alive? Honor the binding.
+	if srv, ok := p.sticky[key]; ok {
+		if i, ok := p.byServer[srv]; ok && !now.Before(p.health[srv].evictUntil) {
+			return p.eps[i], true
+		}
+	}
+	// First use (or the sticky target was evicted): pick a non-evicted
+	// endpoint via the pool rotation strategy, then bind it to the key.
+	candidates := make([]int, 0, len(p.eps))
+	for i := range p.eps {
+		if now.Before(p.health[p.eps[i].Server].evictUntil) {
+			continue
+		}
+		candidates = append(candidates, i)
+	}
+	if len(candidates) == 0 { // fail open: least-failed across all endpoints
+		for i := range p.eps {
+			candidates = append(candidates, i)
+		}
+	}
+	var chosen int
+	if p.rotation == RotationLeastUsed {
+		best := -1
+		for _, i := range candidates {
+			h := p.health[p.eps[i].Server]
+			if best == -1 || h.assigned < p.health[p.eps[best].Server].assigned ||
+				(h.assigned == p.health[p.eps[best].Server].assigned && i < best) {
+				best = i
+			}
+		}
+		chosen = best
+	} else {
+		for n := 0; n < len(candidates); n++ {
+			cand := candidates[(p.rr+n)%len(candidates)]
+			chosen = cand
+			p.rr = (cand + 1) % len(p.eps)
+			break
+		}
+	}
+	ep := p.eps[chosen]
+	p.sticky[key] = ep.Server
+	p.health[ep.Server].assigned++
+	return ep, true
+}
 
 // TargetAuthorized reports whether proxy rotation should apply to a session
 // target at the given URL (#341 guardrail). An empty allowlist authorizes

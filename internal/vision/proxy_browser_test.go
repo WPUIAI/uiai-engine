@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WPUIAI/uiai-engine/internal/events"
 	"github.com/WPUIAI/uiai-engine/internal/identity"
 	"github.com/WPUIAI/uiai-engine/internal/proxypool"
 )
@@ -305,5 +306,180 @@ func TestProxiedGuardrailDeniedTarget(t *testing.T) {
 	}
 	if strings.Contains(s, deniedHost) {
 		t.Errorf("denied target egressed through proxy anyway: %s", s)
+	}
+}
+
+// rotationEnvelopes returns the proxy.rotated envelopes emitted after `after`.
+func rotationEnvelopes(t *testing.T, after int64) []events.Envelope {
+	t.Helper()
+	var out []events.Envelope
+	for _, e := range events.Since(after) {
+		if e.EventType == "proxy.rotated" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func envelopeServer(t *testing.T, e events.Envelope) string {
+	t.Helper()
+	s, _ := e.Payload["server"].(string)
+	return s
+}
+
+// TestProxiedPerIdentityStickyHolds (#340): the same identity always egresses
+// through the same endpoint across sessions and navigations.
+func TestProxiedPerIdentityStickyHolds(t *testing.T) {
+	if !browserTestsEnabled() {
+		t.Skip("set UIAI_BROWSER_TESTS=1")
+	}
+	siteURL, haveLAN := lanTestSite(t)
+	if !haveLAN {
+		t.Skip("no global-unicast IPv4")
+	}
+	pxA, _, _ := startTestProxy(t)
+	pxB, _, _ := startTestProxy(t)
+	pool, err := NewPoolWithConfig(PoolConfig{MaxPages: 4, AllowPrivateURLs: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	manager := NewSessionManagerWithPoolsOptions(pool, SessionLimits{MaxGlobal: 6, IdleTTL: time.Minute})
+	defer manager.StopReconciler()
+	pp, err := proxypool.New([]proxypool.Endpoint{
+		{Server: pxA.URL, Label: "a"},
+		{Server: pxB.URL, Label: "b"},
+	}, proxypool.RotationRoundRobin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.SetProxyPool(pp)
+
+	id := &identity.Identity{ID: "sticky-one", Seed: 11, ProxyRotation: "per_identity"}
+	id.Derive()
+
+	seq0 := events.LatestSeq()
+	sessA, _, err := manager.OpenWithIdentity(siteURL, 800, 600, DefaultHostScope(), id)
+	if err != nil {
+		t.Fatalf("open A: %v", err)
+	}
+	sessB, _, err := manager.OpenWithIdentity(siteURL, 800, 600, DefaultHostScope(), id)
+	if err != nil {
+		t.Fatalf("open B: %v", err)
+	}
+	envs := rotationEnvelopes(t, seq0)
+	if len(envs) < 2 {
+		t.Fatalf("expected >=2 rotation envelopes, got %d", len(envs))
+	}
+	if envelopeServer(t, envs[0]) != envelopeServer(t, envs[1]) {
+		t.Fatalf("per-identity sticky broken: %s then %s", envelopeServer(t, envs[0]), envelopeServer(t, envs[1]))
+	}
+	// Navigate within session A: the egress context is unchanged, so the same
+	// endpoint must still serve it (sticky holds across navigations).
+	if err := sessA.page.Navigate(siteURL); err != nil {
+		t.Fatalf("navigate: %v", err)
+	}
+	manager.Close(sessA.ID)
+	manager.Close(sessB.ID)
+}
+
+// TestProxiedRotationEnvelopeObserved (#340): the typed envelope lands in the
+// cursor-resumable event stream with the session id, so an agent learns of the
+// egress (and any mid-session flip) without lost ops.
+func TestProxiedRotationEnvelopeObserved(t *testing.T) {
+	if !browserTestsEnabled() {
+		t.Skip("set UIAI_BROWSER_TESTS=1")
+	}
+	siteURL, haveLAN := lanTestSite(t)
+	if !haveLAN {
+		t.Skip("no global-unicast IPv4")
+	}
+	px, _, _ := startTestProxy(t)
+	pool, err := NewPoolWithConfig(PoolConfig{MaxPages: 2, AllowPrivateURLs: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	manager := NewSessionManagerWithPoolsOptions(pool, SessionLimits{MaxGlobal: 4, IdleTTL: time.Minute})
+	defer manager.StopReconciler()
+	pp, _ := proxypool.New([]proxypool.Endpoint{{Server: px.URL, Label: "only"}}, proxypool.RotationRoundRobin)
+	manager.SetProxyPool(pp)
+
+	id := &identity.Identity{ID: "envelope-id", Seed: 12, ProxyBinding: "only"}
+	id.Derive()
+
+	seq0 := events.LatestSeq()
+	sess, _, err := manager.OpenWithIdentity(siteURL, 800, 600, DefaultHostScope(), id)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer manager.Close(sess.ID)
+
+	envs := rotationEnvelopes(t, seq0)
+	if len(envs) == 0 {
+		t.Fatal("no rotation envelope observed by the agent")
+	}
+	e := envs[0]
+	if sid, _ := e.Payload["session_id"].(string); sid != sess.ID {
+		t.Fatalf("envelope session_id %q != %q", sid, sess.ID)
+	}
+	if envelopeServer(t, e) != px.URL {
+		t.Fatalf("envelope server %q != %q", envelopeServer(t, e), px.URL)
+	}
+	if pol, _ := e.Payload["policy"].(string); pol != "manual" {
+		t.Fatalf("envelope policy %q != manual", pol)
+	}
+	// Cursor-resumable: Sequence is set so a reconnecting agent can resume.
+	if e.Sequence <= 0 {
+		t.Fatalf("envelope missing sequence: %+v", e)
+	}
+}
+
+// TestProxiedPerSessionRotates (#340): per_session assigns a fresh endpoint per
+// session (round-robin across the pool), unlike per-identity sticky.
+func TestProxiedPerSessionRotates(t *testing.T) {
+	if !browserTestsEnabled() {
+		t.Skip("set UIAI_BROWSER_TESTS=1")
+	}
+	siteURL, haveLAN := lanTestSite(t)
+	if !haveLAN {
+		t.Skip("no global-unicast IPv4")
+	}
+	pxA, _, _ := startTestProxy(t)
+	pxB, _, _ := startTestProxy(t)
+	pool, err := NewPoolWithConfig(PoolConfig{MaxPages: 4, AllowPrivateURLs: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	manager := NewSessionManagerWithPoolsOptions(pool, SessionLimits{MaxGlobal: 6, IdleTTL: time.Minute})
+	defer manager.StopReconciler()
+	pp, _ := proxypool.New([]proxypool.Endpoint{
+		{Server: pxA.URL, Label: "a"},
+		{Server: pxB.URL, Label: "b"},
+	}, proxypool.RotationRoundRobin)
+	manager.SetProxyPool(pp)
+
+	id := &identity.Identity{ID: "rotate-me", Seed: 13, ProxyRotation: "per_session"}
+	id.Derive()
+
+	seq0 := events.LatestSeq()
+	sessA, _, err := manager.OpenWithIdentity(siteURL, 800, 600, DefaultHostScope(), id)
+	if err != nil {
+		t.Fatalf("open A: %v", err)
+	}
+	sessB, _, err := manager.OpenWithIdentity(siteURL, 800, 600, DefaultHostScope(), id)
+	if err != nil {
+		t.Fatalf("open B: %v", err)
+	}
+	defer manager.Close(sessA.ID)
+	defer manager.Close(sessB.ID)
+
+	envs := rotationEnvelopes(t, seq0)
+	if len(envs) < 2 {
+		t.Fatalf("expected >=2 envelopes, got %d", len(envs))
+	}
+	if envelopeServer(t, envs[0]) == envelopeServer(t, envs[1]) {
+		t.Fatalf("per_session did not rotate across sessions: both %s", envelopeServer(t, envs[0]))
 	}
 }

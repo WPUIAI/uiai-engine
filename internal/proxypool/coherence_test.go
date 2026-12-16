@@ -84,3 +84,44 @@ func TestCoherenceModeValidation(t *testing.T) {
 		t.Fatalf("coherence mode not preserved: %q", p.CoherenceMode())
 	}
 }
+
+func TestAssignStickyHoldsEvenUnderRoundRobin(t *testing.T) {
+	p, err := New([]Endpoint{{Server: "socks5://a:1"}, {Server: "socks5://b:1"}, {Server: "socks5://c:1"}}, RotationRoundRobin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, ok := p.AssignSticky("key-1")
+	if !ok {
+		t.Fatal("assign failed")
+	}
+	for i := 0; i < 5; i++ {
+		ep, ok := p.AssignSticky("key-1")
+		if !ok || ep.Server != first.Server {
+			t.Fatalf("sticky not held: want %s got %s", first.Server, ep.Server)
+		}
+	}
+}
+
+func TestAssignStickyRebindsAfterEviction(t *testing.T) {
+	p, err := New([]Endpoint{{Server: "socks5://a:1"}, {Server: "socks5://b:1"}}, RotationRoundRobin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _ := p.AssignSticky("k")
+	// Drive the bound endpoint past the failure threshold → evicted.
+	for i := 0; i < FailureThreshold; i++ {
+		p.MarkResult(first.Server, false, 0)
+	}
+	rebound, ok := p.AssignSticky("k")
+	if !ok {
+		t.Fatal("reassign failed")
+	}
+	if rebound.Server == first.Server {
+		t.Fatal("evicted endpoint still sticky-bound")
+	}
+	// The new binding holds.
+	again, _ := p.AssignSticky("k")
+	if again.Server != rebound.Server {
+		t.Fatalf("rebind not held: %s then %s", rebound.Server, again.Server)
+	}
+}

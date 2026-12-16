@@ -294,6 +294,9 @@ type ProxyPoolConfig struct {
 	// CoherenceMode: "warn" (default) surfaces locale/TZ-vs-proxy-geo
 	// mismatches; "block" refuses an incoherent identity+proxy pair.
 	CoherenceMode string `yaml:"coherence_mode,omitempty"`
+	// RotationScope (#340): default scope for identities without an explicit
+	// binding — "" (none/direct), "per_session", "per_identity", "per_request".
+	RotationScope string `yaml:"rotation_scope,omitempty"`
 }
 
 // ProxyEndpointConfig is one pooled proxy egress.
