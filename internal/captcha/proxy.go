@@ -515,11 +515,14 @@ func (p *IPPool) saveHealth() {
 // ─── Browser launch ────────────────────────────────────────────────────────
 
 // ProxiedBrowser is an ephemeral browser launched through an alternate IP.
+// When a session manager is attached (pb.sm), its pages are registered under
+// store governance (#335) and its targets are visible to the reconciler.
 type ProxiedBrowser struct {
 	browser    *rod.Browser
 	launcher   *launcher.Launcher
 	socksClean func() // cleanup in-process SOCKS5 (local IPs only)
 	label      string
+	sm         *vision.SessionManager // optional governance sink (#335)
 }
 
 // LaunchWithEndpoint starts Chrome bound to the given IP or proxy.
@@ -601,7 +604,43 @@ func (pb *ProxiedBrowser) Close() {
 	log.Printf("[ip-pool] Closed browser (%s)", pb.label)
 }
 
+// TargetSourceID implements vision.TargetSource identity for reconciler
+// de-duplication (#335).
+func (pb *ProxiedBrowser) TargetSourceID() string { return "captcha-proxied:" + pb.label }
+
+// PageTargets implements vision.TargetSource: enumerates this browser's live
+// page targets so the reconciler sees them alongside the vision pool's (#335).
+func (pb *ProxiedBrowser) PageTargets() []vision.PageTargetInfo {
+	if pb == nil || pb.browser == nil {
+		return nil
+	}
+	res, err := proto.TargetGetTargets{}.Call(pb.browser)
+	if err != nil {
+		return nil
+	}
+	out := make([]vision.PageTargetInfo, 0, len(res.TargetInfos))
+	for _, t := range res.TargetInfos {
+		if t.Type != "page" {
+			continue
+		}
+		out = append(out, vision.PageTargetInfo{ID: string(t.TargetID), URL: t.URL})
+	}
+	return out
+}
+
+// CloseTarget implements vision.TargetSource (#335).
+func (pb *ProxiedBrowser) CloseTarget(targetID string) error {
+	if pb == nil || pb.browser == nil {
+		return fmt.Errorf("browser not running")
+	}
+	_, err := proto.TargetCloseTarget{TargetID: proto.TargetTargetID(targetID)}.Call(pb.browser)
+	return err
+}
+
 // OpenPage navigates to a URL with anti-detection and returns a vision.Session.
+// With a session manager attached (#335) the session is registered under full
+// governance (lease, caps, reconciler visibility); without one it falls back
+// to the legacy detached WrapPage.
 func (pb *ProxiedBrowser) OpenPage(targetURL string, width, height int, stealth StealthConfig) (*vision.Session, error) {
 	page, err := pb.browser.Page(proto.TargetCreateTarget{URL: "about:blank"})
 	if err != nil {
@@ -636,6 +675,20 @@ func (pb *ProxiedBrowser) OpenPage(targetURL string, width, height int, stealth 
 	}
 	page.Timeout(5*time.Second).WaitDOMStable(200*time.Millisecond, 0.15)
 
+	if pb.sm != nil {
+		// #335: governed registration — lease, caps, reconciler, telemetry.
+		sess, err := pb.sm.RegisterExternalPage(page, targetURL, width, height, vision.ExternalLease{
+			Actor:   "captcha-solver",
+			Owner:   "captcha",
+			Origin:  vision.OriginOf(targetURL),
+			Purpose: "captcha-solve",
+		})
+		if err != nil {
+			_ = page.Close()
+			return nil, fmt.Errorf("register external page: %w", err)
+		}
+		return sess, nil
+	}
 	return vision.WrapPage(page, targetURL, width, height), nil
 }
 
@@ -713,6 +766,12 @@ func (s *Solver) solveOnIP(ctx context.Context, endpoint, targetURL string, widt
 		}
 	}
 	defer pb.Close()
+	if s.Sessions != nil {
+		// #335: govern this proxied browser's pages through the store and
+		// expose its targets to the reconciler.
+		pb.sm = s.Sessions
+		s.Sessions.RegisterTargetSource(pb)
+	}
 
 	sess, err := pb.OpenPage(targetURL, width, height, s.Config.Stealth)
 	if err != nil {

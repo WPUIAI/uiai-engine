@@ -119,7 +119,12 @@ type Session struct {
 	SnapshotCount int          `json:"snapshot_count"`
 	Scope         ScopeRef     `json:"scope"`
 	FocusaScope   *FocusaScope `json:"focusa_scope,omitempty"`
+	// Lease is set for externally-registered pages (#335): the attribution
+	// (actor/owner/origin/purpose/expiry) under which the page entered the
+	// store. Nil for pool-opened sessions.
+	Lease *ExternalLease `json:"lease,omitempty"`
 
+	external          bool // #335: registered via RegisterExternalPage; close destroys the page
 	page              *rod.Page
 	pool              PoolSource
 	idleTTL           time.Duration
@@ -150,6 +155,9 @@ type SessionManager struct {
 	mu                sync.RWMutex
 	sessions          map[string]*Session // id → Session (Scope inside)
 	pool              PoolSource
+	// extraSources are additional browser target sources (e.g. captcha
+	// proxied browsers, #335) the reconciler diffs alongside the pool.
+	extraSources      []TargetSource
 	reconciler        *Reconciler
 	idleSweepRunning  bool                     // guarded by mu
 	idleSweepStop     chan struct{}            // guarded by mu
@@ -227,7 +235,12 @@ func NewSessionManagerWithPools(pool PoolSource) *SessionManager {
 }
 
 // WrapPage creates a Session from a raw rod.Page, without a pool or manager.
-// Used by the captcha solver's proxy module to wrap ephemeral browser pages.
+//
+// Deprecated (#335): this is the ungoverned path — the session exists outside
+// the store's lease, reconciler, and telemetry. Production code should use
+// SessionManager.RegisterExternalPage, which wraps the same way and registers
+// the lease. WrapPage remains for tests and for callers that deliberately
+// want a detached session.
 func WrapPage(page *rod.Page, url string, width, height int) *Session {
 	now := time.Now()
 	title := safePageTitle(page)
@@ -382,15 +395,22 @@ func (sm *SessionManager) openOnceScoped(url string, width, height int, scope Sc
 // page acquisition and release; sessions keep full lifecycle (TTL, caps,
 // diagnostics) regardless of origin.
 func (sm *SessionManager) openOnceWithSource(source PoolSource, url string, width, height int, scope ScopeRef) (*Session, *SnapResult, error) {
+	// #335: keep the target-transition window SHORT — admit the target and
+	// register the session under the lock, then navigate OUTSIDE it. The old
+	// shape held the RLock across the whole navigation (up to 18s), so the
+	// reconciler's non-blocking TryLock was starved indefinitely under
+	// continuous load: no diff-and-heal pass could ever complete while opens
+	// were running — exactly when leaks happen.
 	sm.targetTransitions.RLock()
-	defer sm.targetTransitions.RUnlock()
 	page, err := source.GetPage()
 	if err != nil {
+		sm.targetTransitions.RUnlock()
 		return nil, nil, fmt.Errorf("failed to get page: %w", err)
 	}
 
 	if err := page.SetViewport(&proto.EmulationSetDeviceMetricsOverride{Width: width, Height: height, DeviceScaleFactor: 1}); err != nil {
 		source.ReleasePage(page)
+		sm.targetTransitions.RUnlock()
 		return nil, nil, fmt.Errorf("viewport failed: %w", err)
 	}
 
@@ -400,19 +420,10 @@ func (sm *SessionManager) openOnceWithSource(source PoolSource, url string, widt
 	sess.initPopupsListener()
 	sess.initDownloads(sm.limits.DownloadsRoot)
 	sess.initWebAuthnObserver()
-
-	if err := page.Timeout(18 * time.Second).Navigate(url); err != nil {
-		if sess.diagnosticsCancel != nil {
-			sess.diagnosticsCancel()
-		}
-		source.ReleasePage(page)
-		return nil, nil, fmt.Errorf("navigation failed: %w", err)
-	}
-
-	settleAfterNavigation(page, url)
-	sess.Title = safePageTitle(page)
-	sess.NavCount = 1
 	sess.idleTTL = sm.limits.IdleTTL
+	// Register BEFORE navigating: the session owns its target from this
+	// point, so the reconciler never sees the pre-navigation target as an
+	// orphan, and the transition lock is released without waiting on I/O.
 	sm.mu.Lock()
 	sm.sessions[sess.ID] = sess
 	if !sm.idleSweepRunning && !sm.idleSweepDisabled {
@@ -422,6 +433,19 @@ func (sm *SessionManager) openOnceWithSource(source PoolSource, url string, widt
 		go sm.sweepIdleSessions(sm.idleSweepStop, sm.idleSweepDone)
 	}
 	sm.mu.Unlock()
+	sm.targetTransitions.RUnlock()
+
+	if err := page.Timeout(18 * time.Second).Navigate(url); err != nil {
+		if sess.diagnosticsCancel != nil {
+			sess.diagnosticsCancel()
+		}
+		sm.Close(sess.ID)
+		return nil, nil, fmt.Errorf("navigation failed: %w", err)
+	}
+
+	settleAfterNavigation(page, url)
+	sess.Title = safePageTitle(page)
+	sess.NavCount = 1
 
 	snap, err := sess.Screenshot("jpeg", 80)
 	if err != nil {
@@ -586,7 +610,11 @@ func (sm *SessionManager) closeSession(id string, idleOnly bool, reason string) 
 		return ErrSessionNotFound
 	}
 	idleTTL := sess.idleTimeout()
-	if idleOnly && (sess.authChallenge != nil || time.Since(sess.LastUsed) < idleTTL) {
+	if idleOnly && sess.leaseExpired(time.Now()) {
+		// #335: external leases with an absolute expiry lapse on schedule,
+		// independent of idle activity.
+		idleOnly = false
+	} else if idleOnly && (sess.authChallenge != nil || time.Since(sess.LastUsed) < idleTTL) {
 		sm.mu.Unlock()
 		return nil
 	}
@@ -599,6 +627,8 @@ func (sm *SessionManager) closeSession(id string, idleOnly bool, reason string) 
 	sm.mu.Unlock()
 	if idleOnly {
 		log.Printf("[session] %s expired after %s idle", id, idleTTL)
+	} else if reason == "idle_timeout" && sess.leaseExpired(time.Now()) {
+		log.Printf("[session] %s external lease expired (%s)", id, sess.Lease.ExpiresAt.UTC().Format(time.RFC3339))
 	}
 	if sess.diagnosticsCancel != nil {
 		sess.diagnosticsCancel()
@@ -608,7 +638,14 @@ func (sm *SessionManager) closeSession(id string, idleOnly bool, reason string) 
 	sess.stopScreencastLocked()
 	sess.clearDownloadsLocked()
 	if sess.page != nil {
-		sm.pool.ReleasePage(sess.page)
+		if sess.external {
+			// #335: externally-registered pages own their browser target —
+			// destroy it outright rather than returning it to a pool it never
+			// came from.
+			_ = sess.page.Close()
+		} else {
+			sm.pool.ReleasePage(sess.page)
+		}
 		sess.page = nil
 	}
 	log.Printf("[session] closed %s (navs=%d, snaps=%d, age=%s)", id, sess.NavCount, sess.SnapCount, time.Since(sess.CreatedAt).Round(time.Second))

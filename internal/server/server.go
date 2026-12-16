@@ -271,7 +271,9 @@ func New(cfg *config.Config) *Engine {
 		})
 		// Spec 76 pillar 3 — self-healing lifecycle: periodic registry↔CDP
 		// diff closes orphan targets and reaps dead sessions (#45).
-		sessionMgr.StartReconciler(30 * time.Second)
+		// #335: captcha proxied solve pages enter the same store governance
+		// (lease + caps + reconciler visibility) instead of running detached.
+		captchaSolver.SetSessionManager(sessionMgr)
 	}
 
 	presenter := desktop.NewPresenter(func(sessionID string) bool {
