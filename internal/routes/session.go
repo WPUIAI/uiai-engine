@@ -153,6 +153,7 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 
 		mountSessionPaceRoutes(r, cfg, sm)
 		mountSessionWebMCPRoutes(r, cfg, sm)
+		mountSessionInterceptRoutes(r, sm)
 
 		// Get session info
 		r.Get("/", func(w http.ResponseWriter, req *http.Request) {

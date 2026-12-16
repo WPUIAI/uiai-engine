@@ -142,9 +142,12 @@ type Session struct {
 	boundSecrets      *boundSecrets            // #81 injected values never surfaced verbatim
 	diagnostics       *diagnosticsRecorder
 	diagnosticsCancel func()
-	authChallenge     *AuthChallenge
-	pacer             *sessionPacer
-	screencast        *screencastHub
+	// intercept is the #330 per-session network toolkit (route rules, guard,
+	// journal/replay, prober). Nil until EnableInterception is first called.
+	intercept     *interceptController
+	authChallenge *AuthChallenge
+	pacer         *sessionPacer
+	screencast    *screencastHub
 	// #301 popups/tabs: targets this session's pages opened, tracked so the
 	// agent can list, switch, and close them without ever attaching to a
 	// foreign session's targets.
@@ -872,6 +875,7 @@ func (sm *SessionManager) closeSession(id string, idleOnly bool, reason string) 
 		sess.diagnosticsCancel()
 		sess.diagnosticsCancel = nil
 	}
+	sess.stopInterceptLocked()
 
 	sess.stopScreencastLocked()
 	sess.clearDownloadsLocked()
