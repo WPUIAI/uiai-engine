@@ -313,3 +313,86 @@ func TestWebMCPOutputExtensionsAreNotInputPermissions(t *testing.T) {
 		t.Fatal("missing required field")
 	}
 }
+
+// #342: the verify leg is an INDEPENDENT read-back that does not depend on a
+// tool_ref, so it still works after invoke consumed the ref. It re-reads the
+// live registry (confirming a named tool is still registered) and the caller
+// cross-checks the invoke's effect against the returned snapshot.
+func TestWebMCPVerifyReadback(t *testing.T) {
+	if os.Getenv("UIAI_WEBMCP_TESTS") != "1" {
+		t.Skip("set UIAI_WEBMCP_TESTS=1 to require native browser support")
+	}
+	const fixture = `<!doctype html><meta charset="utf-8">
+<p id="result">initial</p>
+<script>
+const result=document.querySelector('#result');
+document.modelContext.registerTool({name:"write_result",description:"Write to #result",
+inputSchema:{type:"object",properties:{text:{type:"string"}},required:["text"]},
+outputSchema:{type:"object",properties:{ok:{type:"boolean"}},required:["ok"],additionalProperties:true},
+execute:async({text})=>{result.textContent="wrote:"+text;return {ok:true};}});
+</script>`
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, fixture)
+	}))
+	defer site.Close()
+	pool, err := NewPoolWithConfig(PoolConfig{MaxPages: 1, AllowPrivateURLs: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	manager := NewSessionManager(pool)
+	defer manager.CloseAll()
+	s, _, err := manager.Open(site.URL, 640, 480)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	run := func(req WebMCPRequest) map[string]any {
+		t.Helper()
+		out, snap, e := s.WebMCPContext(ctx, req)
+		if e != nil || snap == nil {
+			t.Fatalf("%s: %v (%v)", req.Operation, e, errors.Unwrap(e))
+		}
+		if out["supported"] != true {
+			t.Fatalf("webmcp unsupported: %v", out)
+		}
+		return out
+	}
+	disc := run(WebMCPRequest{Operation: "discover"})
+	var ref string
+	for _, row := range disc["tools"].([]any) {
+		if row.(map[string]any)["name"] == "write_result" {
+			ref = row.(map[string]any)["tool_ref"].(string)
+		}
+	}
+	if ref == "" {
+		t.Fatal("write_result not discovered")
+	}
+	inv := run(WebMCPRequest{Operation: "invoke", Origin: site.URL, ToolRef: ref, Input: json.RawMessage(`{"text":"hello"}`)})
+	if inv["requires_verification"] != true {
+		t.Fatal("invoke should require verification")
+	}
+	// The invoke's effect must be independently visible on the page.
+	page, err := s.ReadPage(ReadOptions{Selector: "#result"})
+	if err != nil || strings.TrimSpace(page.Text) != "wrote:hello" {
+		t.Fatalf("invoke effect not visible: %q %v", page.Text, err)
+	}
+	// Verify by name AFTER invoke consumed the ref: registration must survive.
+	ver := run(WebMCPRequest{Operation: "verify", Query: "write_result"})
+	if ver["verified"] != true || ver["tool_name"] != "write_result" {
+		t.Fatalf("verify should confirm registration post-invoke: %v", ver)
+	}
+	tools, _ := ver["tools"].([]any)
+	if len(tools) != 1 {
+		t.Fatalf("verify should return exactly the named tool: %v", ver["tools"])
+	}
+	// A missing tool verifies false, not an error.
+	if miss := run(WebMCPRequest{Operation: "verify", Query: "no_such_tool"}); miss["verified"] != false {
+		t.Fatalf("verify of missing tool should be false: %v", miss)
+	}
+	// Verify-all (no query) lists the registry.
+	if all := run(WebMCPRequest{Operation: "verify"}); all["verified"] != true {
+		t.Fatalf("verify-all should be true: %v", all)
+	}
+}

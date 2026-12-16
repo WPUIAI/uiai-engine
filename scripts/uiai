@@ -57,6 +57,10 @@ Commands:
   session webmcp invoke <sid> --confirm
                                   Read {origin,tool_ref,input} from stdin; only after authorization.
                                   Independently verify the effect, never blindly retry.
+  session webmcp verify <sid> [--query NAME]
+                                  Independent read-back: re-read the live registry, confirm a
+                                  named tool is still registered (schema drift observable), and
+                                  return a fresh snapshot. Works after invoke consumed the ref.
   session auth resolve <sid>       Resolve after private auth; reads one-use token from stdin (preferred) or UIAI_AUTH_RESUME_TOKEN fallback
   session auth cancel <sid>        Cancel pending auth and close the session
   session close <sid>
@@ -520,14 +524,23 @@ cmd_session() {
             select(.input | type == "object") | . + {confirmed:true}
           ' 2>/dev/null)" || { err "expected one JSON object on stdin with origin, tool_ref and object input"; exit 2; }
           ;;
-        *) err "usage: uiai session webmcp status|discover|invoke <sid>"; exit 2 ;;
+        verify)
+          if [[ $# -eq 4 && "$3" == --query ]]; then
+            body="$(jq -cne --arg q "$4" '$q | select(length <= 128 and (explode | all(. >= 32 and (. < 127 or . > 159)))) | {query:.}')" ||
+              { err "query must be at most 128 characters with no control characters"; exit 2; }
+          elif [[ $# -ne 2 ]]; then
+            err "usage: uiai session webmcp verify <sid> [--query NAME]"; exit 2
+          fi
+          ;;
+        *) err "usage: uiai session webmcp status|discover|invoke|verify <sid>"; exit 2 ;;
       esac
       # Preserve tool references and verification requirements in compact mode.
       local result
       if ! result="$(api POST "/api/session/$sid/webmcp/$operation" - <<<"$body" | jq -ce --arg op "$operation" '
         select(.untrusted == true and (.result.supported | type == "boolean")) |
         select($op != "invoke" or (.requires_verification == true and .result.supported)) |
-        select($op != "discover" or (.result.supported | not) or (.result.tools | type == "array"))
+        select($op != "discover" or (.result.supported | not) or (.result.tools | type == "array")) |
+        select($op != "verify" or (.result.supported | not) or (.result.verified | type == "boolean"))
       ')" || [[ -z "$result" ]]; then
         if [[ "$operation" == invoke ]]; then err "Verify effects independently; do not retry an uncertain invocation."; fi
         exit 1

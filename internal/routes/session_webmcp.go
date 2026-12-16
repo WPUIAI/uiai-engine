@@ -50,7 +50,7 @@ func webMCPPrincipal(req *http.Request) [32]byte {
 
 func mountSessionWebMCPRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionManager) {
 	protection := http.NewCrossOriginProtection()
-	for _, operation := range []string{"status", "discover", "invoke"} {
+	for _, operation := range []string{"status", "discover", "invoke", "verify"} {
 		r.Post("/webmcp/"+operation, func(w http.ResponseWriter, req *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
 			if protection.Check(req) != nil {
@@ -125,12 +125,12 @@ func decodeWebMCPRequest(r io.Reader, operation string) (vision.WebMCPRequest, s
 	if json.Unmarshal(raw, &fields) != nil || fields == nil {
 		return body, invalid
 	}
-	if operation == "status" || operation == "discover" {
+	if operation == "status" || operation == "discover" || operation == "verify" {
 		if len(fields) == 0 {
 			return body, ""
 		}
 		query := fields["query"]
-		if operation != "discover" || len(fields) != 1 || len(query) == 0 || query[0] != '"' ||
+		if (operation != "discover" && operation != "verify") || len(fields) != 1 || len(query) == 0 || query[0] != '"' ||
 			json.Unmarshal(query, &body.Query) != nil || utf8.RuneCountInString(body.Query) > 128 ||
 			strings.IndexFunc(body.Query, unicode.IsControl) >= 0 {
 			return body, invalid

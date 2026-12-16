@@ -67,12 +67,13 @@ func (s *Session) WebMCPContext(caller context.Context, req WebMCPRequest) (map[
 	if s.page == nil || s.authChallenge != nil {
 		return before(errors.New("session unavailable"))
 	}
-	if req.Query != "" && (req.Operation != "discover" || !utf8.ValidString(req.Query) ||
+	if req.Query != "" && (req.Operation != "discover" && req.Operation != "verify" ||
+		!utf8.ValidString(req.Query) ||
 		utf8.RuneCountInString(req.Query) > 128 || strings.IndexFunc(req.Query, unicode.IsControl) >= 0 ||
 		webMCPBoundSecret(s.boundSecrets, req.Query)) {
 		return before(errors.New("invalid tool query"))
 	}
-	if req.Operation != "status" && req.Operation != "discover" && req.Operation != "invoke" {
+	if req.Operation != "status" && req.Operation != "discover" && req.Operation != "invoke" && req.Operation != "verify" {
 		return before(errors.New("invalid operation"))
 	}
 	if err := caller.Err(); err != nil {

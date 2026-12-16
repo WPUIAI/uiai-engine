@@ -24,6 +24,30 @@ async function webMCP(operation, origin, ref, input, query) {
   }
   if (operation === "status") return status;
 
+  // verify (#342): an INDEPENDENT read-back of the live registry. It needs no
+  // tool_ref, so it still works after an invoke consumed the ref: re-read
+  // getTools, confirm the named tool (query = tool name) is still registered,
+  // and surface its current schema so schema drift is observable. Page content
+  // remains untrusted; this confirms registration, not the invoke's effect —
+  // the caller cross-checks the effect against the returned snapshot.
+  if (operation === "verify") {
+    const filter = query.trim().toLowerCase();
+    const schema = s => typeof s === "string" ? JSON.parse(s) : s;
+    const tools = await api.getTools();
+    const matches = [];
+    for (const tool of tools) {
+      if ((tool.source ?? tool.window) !== window || tool.origin !== origin) continue;
+      if (filter && tool.name.toLowerCase() !== filter) continue;
+      matches.push({
+        name: tool.name, description: tool.description,
+        input_schema: schema(tool.inputSchema) ?? {type: "object", properties: {}},
+        output_schema: schema(tool.outputSchema), annotations: tool.annotations,
+      });
+      if (matches.length >= 16) break;
+    }
+    return {...status, verified: matches.length > 0, tool_name: query.trim() || null, tools: matches, count: matches.length};
+  }
+
   // An isolated world survives repeated calls on this document, not reloads.
   // Invalidate even same-name, same-schema re-registrations and SPA navigation.
   const key = Symbol.for("uiai.webmcp");
