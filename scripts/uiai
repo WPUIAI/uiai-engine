@@ -35,6 +35,9 @@ Usage:
 Commands:
   status                         Show engine runtime status
   health                         Show browser/vision health
+  doctor                         Installation diagnostics: engine, config, browser,
+                                 authority, providers, captcha deps, logs, systemd.
+                                 Exit 1 only on FAIL (WARN is advisory).
   errors [opts]                  Show recent engine/browser errors
     --limit N                    Recent error limit (default 20)
     --source SOURCE              Filter source: http, panic, browser_session
@@ -577,6 +580,193 @@ cmd_session() {
   esac
 }
 
+# #350: one-command installation diagnostics. Every check prints PASS/WARN/FAIL
+# with an explanation; the exit code is 1 only when a check FAILs (WARNs are
+# advisory). Stable line format, no colors — CI-friendly.
+cmd_doctor() {
+  local passes=0 warns=0 fails=0
+  d_pass() { passes=$((passes+1)); printf '  PASS  %s\n' "$1"; }
+  d_warn() { warns=$((warns+1)); printf '  WARN  %s\n' "$1"; }
+  d_fail() { fails=$((fails+1)); printf '  FAIL  %s\n' "$1"; }
+
+  # d_get PATH fetches an engine path in the CURRENT shell: the body lands in
+  # $DOCTOR_BODY and the HTTP code in $DOCTOR_STATUS (a command-substitution
+  # helper could not propagate the status back).
+  DOCTOR_BODY="$(mktemp)"
+  DOCTOR_STATUS="000"
+  d_get() {
+    DOCTOR_STATUS="$(curl -sS --max-time 8 -o "$DOCTOR_BODY" -w '%{http_code}' "$ENGINE_URL$1" 2>/dev/null || true)"
+    [[ "$DOCTOR_STATUS" =~ ^[0-9]+$ ]] || DOCTOR_STATUS="000"
+  }
+  d_jq() { jq -r "$1" <"$DOCTOR_BODY" 2>/dev/null; }
+
+  printf 'uiai doctor — UIAI Engine installation diagnostics\n'
+  printf '  engine target: %s\n' "$ENGINE_URL"
+
+  # --- Engine health ------------------------------------------------------
+  d_get /api/health/
+  local engine_ok=0
+  if [[ "$DOCTOR_STATUS" == "200" ]] && jq -e '.status == "healthy"' <"$DOCTOR_BODY" >/dev/null 2>&1; then
+    d_pass "engine healthy ($(d_jq '.version // "unknown version"'))"
+    engine_ok=1
+  else
+    d_fail "engine not answering at $ENGINE_URL (HTTP $DOCTOR_STATUS)"
+  fi
+
+  # --- Authority (#348) ---------------------------------------------------
+  if (( engine_ok )); then
+    d_get /api/health/authority
+    if [[ "$DOCTOR_STATUS" == "200" ]]; then
+      local state
+      state="$(d_jq '.state // "unknown"')"
+      case "$state" in
+        reachable)   d_pass "authority reachable ($(d_jq '.url // ""'))" ;;
+        skipped)     d_pass "authority checks skipped (offline_first enabled)" ;;
+        pending)     d_warn "authority bootstrap still pending — engine stays usable meanwhile" ;;
+        degraded)    d_warn "authority degraded (last HTTP $(d_jq '.last_status // 0')) — serving cached/env credentials" ;;
+        unreachable) d_warn "authority unreachable — running on cached/env credentials (set wordpress.offline_first to make this explicit)" ;;
+        *)           d_warn "authority state unknown: $state" ;;
+      esac
+    elif [[ "$DOCTOR_STATUS" == "404" ]]; then
+      d_warn "authority endpoint missing — engine binary predates #348; reinstall for authority reporting"
+    else
+      d_fail "authority endpoint error (HTTP $DOCTOR_STATUS)"
+    fi
+  fi
+
+  # --- Browser pool + UA derivation (#349) -------------------------------
+  if (( engine_ok )); then
+    d_get /api/health/browser
+    if [[ "$DOCTOR_STATUS" == "200" ]]; then
+      d_pass "browser pool healthy"
+      if jq -e '.user_agent' <"$DOCTOR_BODY" >/dev/null 2>&1; then
+        d_pass "user-agent source: $(d_jq '.user_agent.source // "unknown"') (chrome major $(d_jq '.user_agent.chrome_major // "?"'))"
+      fi
+    else
+      d_fail "browser health endpoint error (HTTP $DOCTOR_STATUS)"
+    fi
+
+    # --- AI providers -----------------------------------------------------
+    d_get /api/health/providers
+    if [[ "$DOCTOR_STATUS" == "200" ]]; then
+      local avail
+      avail="$(jq -r '[to_entries[] | select(.value.available == true) | .key] | join(", ")' <"$DOCTOR_BODY" 2>/dev/null)"
+      if [[ -n "$avail" ]]; then
+        d_pass "AI providers available: $avail"
+      else
+        d_warn "no AI providers available — set provider credentials or check the authority"
+      fi
+    else
+      d_fail "providers endpoint error (HTTP $DOCTOR_STATUS)"
+    fi
+  fi
+
+  # --- Port analysis when the engine is dark -----------------------------
+  if (( ! engine_ok )); then
+    local port="${ENGINE_URL##*:}"; port="${port%%/*}"
+    if command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]${port}\$"; then
+      d_fail "port $port is bound by another process — the engine cannot start there"
+    else
+      d_fail "nothing listening on port $port — start the engine (systemctl start uiai-engine)"
+    fi
+    d_warn "remaining engine checks skipped (engine unreachable)"
+  fi
+
+  # --- Config -------------------------------------------------------------
+  local cfg="${UIAI_CONFIG:-}" c
+  if [[ -z "$cfg" ]]; then
+    for c in /etc/uiai-engine/config.yaml "$ROOT_DIR/config.yaml"; do
+      if [[ -f "$c" ]]; then cfg="$c"; break; fi
+    done
+  fi
+  if [[ -z "$cfg" ]]; then
+    d_fail "no config found (looked in \$UIAI_CONFIG, /etc/uiai-engine/config.yaml, $ROOT_DIR/config.yaml)"
+  elif [[ ! -r "$cfg" ]]; then
+    d_fail "config $cfg exists but is not readable"
+  else
+    d_pass "config present: $cfg"
+    local cfg_port url_port
+    cfg_port="$(awk -F': *' '/^[[:space:]]*port:/ {print $2; exit}' "$cfg" 2>/dev/null | tr -d '"' | tr -d '[:space:]')"
+    url_port="${ENGINE_URL##*:}"; url_port="${url_port%%/*}"
+    if [[ -n "$cfg_port" && "$cfg_port" != "$url_port" ]]; then
+      d_warn "config port $cfg_port differs from CLI target port $url_port"
+    fi
+    local tz
+    tz="$(awk -F': *' '/^[[:space:]]*timezone:/ {print $2; exit}' "$cfg" 2>/dev/null | tr -d "\"'" | tr -d '[:space:]')"
+    if [[ -n "$tz" ]]; then
+      if ! command -v python3 >/dev/null 2>&1; then
+        d_warn "timezone $tz set but python3 unavailable to validate the IANA zone"
+      elif python3 -c 'import sys, zoneinfo; zoneinfo.ZoneInfo(sys.argv[1])' "$tz" 2>/dev/null; then
+        d_pass "timezone $tz is a valid IANA zone"
+      else
+        d_fail "timezone '$tz' is not a valid IANA zone"
+      fi
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+      local yaml_out yaml_rc
+      yaml_out="$(python3 -c 'import sys, yaml; yaml.safe_load(open(sys.argv[1]))' "$cfg" 2>&1)"
+      yaml_rc=$?
+      if (( yaml_rc == 0 )); then
+        d_pass "config parses as YAML"
+      elif grep -q "No module named 'yaml'" <<<"$yaml_out"; then
+        d_warn "config YAML parse check skipped (PyYAML not installed)"
+      else
+        d_fail "config YAML parse error: $yaml_out"
+      fi
+    fi
+  fi
+
+  # --- Captcha dependencies (advisory) ------------------------------------
+  if command -v tesseract >/dev/null 2>&1; then
+    d_pass "captcha: tesseract $(tesseract --version 2>&1 | head -1 | awk '{print $2}')"
+  else
+    d_warn "captcha: tesseract not found — text-solver fallback degraded"
+  fi
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import ddddocr' 2>/dev/null; then
+    d_pass "captcha: ddddocr available (OCR voting enabled)"
+  else
+    d_warn "captcha: ddddocr not installed — OCR voting reduced"
+  fi
+
+  # --- Log writability ----------------------------------------------------
+  local logfile="" dir
+  if [[ -n "$cfg" && -r "$cfg" ]]; then
+    logfile="$(awk -F': *' '/^[[:space:]]*file:/ {print $2; exit}' "$cfg" 2>/dev/null | tr -d '"' | tr -d '[:space:]')"
+  fi
+  [[ -n "$logfile" ]] || logfile="/var/log/uiai/engine.log"
+  dir="$(dirname "$logfile")"
+  if [[ -d "$dir" ]]; then
+    if [[ -w "$dir" ]]; then
+      d_pass "log directory $dir writable by $(id -un)"
+    else
+      d_warn "log directory $dir not writable by $(id -un) (the service user may still write)"
+    fi
+  else
+    d_warn "log directory $dir does not exist yet (created on first write)"
+  fi
+
+  # --- systemd ------------------------------------------------------------
+  if command -v systemctl >/dev/null 2>&1; then
+    if systemctl is-active --quiet uiai-engine; then
+      d_pass "systemd: uiai-engine active"
+    else
+      d_warn "systemd: uiai-engine not active (the engine may be running manually)"
+    fi
+    if systemctl is-enabled --quiet uiai-engine 2>/dev/null; then
+      d_pass "systemd: uiai-engine enabled at boot"
+    else
+      d_warn "systemd: uiai-engine not enabled at boot"
+    fi
+  else
+    d_warn "systemd: not available on this host"
+  fi
+
+  rm -f "$DOCTOR_BODY"
+  printf 'Summary: %d pass, %d warn, %d fail\n' "$passes" "$warns" "$fails"
+  if (( fails > 0 )); then exit 1; fi
+  exit 0
+}
+
 parse_global "$@"
 set -- "${CMD_ARGS[@]}"
 cmd="${1:-}"; [[ $# -gt 0 ]] && shift || true
@@ -589,6 +779,7 @@ case "$cmd" in
   markdown) cmd_markdown "$@" ;;
   research) cmd_research "$@" ;;
   session) cmd_session "$@" ;;
+  doctor) cmd_doctor "$@" ;;
   smoke)
     sub="${1:-agent}"
     case "$sub" in
