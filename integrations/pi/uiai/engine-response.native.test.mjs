@@ -40,10 +40,10 @@ test("native Pi WebMCP validates confirmation, scope and transport without JS or
  });
  const session = {session_id:"owned",focusa_scope:{project_ref:"project-fixture"}};
  const invoke = {origin:"https://example.test",tool_ref:"fresh",input:{value:7},confirmed:true};
- for(const [op, body] of [["status",{}],["discover",{}],["discover",{query:"💡".repeat(128)}],["invoke",invoke]]) {
+ for(const [op, body] of [["status",{}],["discover",{}],["discover",{query:"💡".repeat(128)}],["invoke",invoke],["verify",{}],["verify",{query:"write_result"}]]) {
   const tool = tools.get("uiai_browser_webmcp_"+op);
   assert.ok(tool.parameters.properties.focusa_scope);
-  if (op==="discover") assert.equal(tool.parameters.properties.query.maxLength,128);
+  if (op==="discover"||op==="verify") assert.equal(tool.parameters.properties.query.maxLength,128);
   if (op==="invoke") assert.equal(tool.parameters.properties.confirmed.const, true);
   const reply = await tool.execute("owned-test",{...session,...body});
   assert.equal(JSON.parse(reply.content[0].text).untrusted,true);
@@ -53,8 +53,9 @@ test("native Pi WebMCP validates confirmation, scope and transport without JS or
  await assert.rejects(tools.get("uiai_browser_webmcp_invoke").execute("denied",{...session,...invoke,confirmed:false}),/confirmed/);
  for (const query of ["💡".repeat(129), "x\u0085", 3]) {
   await assert.rejects(tools.get("uiai_browser_webmcp_discover").execute("denied",{...session,query}),/query/);
+  await assert.rejects(tools.get("uiai_browser_webmcp_verify").execute("denied",{...session,query}),/query/);
  }
- assert.equal(seen.length,4);
+ assert.equal(seen.length,6);
 });
 
 test("actual native screenshot tools throw typed degraded errors without exposing rejected payloads",async()=>{

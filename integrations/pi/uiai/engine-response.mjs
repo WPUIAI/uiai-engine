@@ -5,14 +5,14 @@ const sessionID = value => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/
 // Shared Pi/MCP transport contract. Never turn a page-provided name into a
 // route or promote page data to control fields such as confirmed or scope.
 export function webMCPRequest(operation, args) {
-  if (!["status", "discover", "invoke"].includes(operation) || !sessionID(args?.session_id)) {
+  if (!["status", "discover", "invoke", "verify"].includes(operation) || !sessionID(args?.session_id)) {
     throw new Error("Expected a WebMCP operation and valid session_id");
   }
   const { session_id, focusa_scope, ...body } = args;
   const keys = operation === "invoke" ? ["origin", "tool_ref", "input", "confirmed"]
-    : operation === "discover" ? ["query"] : [];
+    : operation === "discover" || operation === "verify" ? ["query"] : [];
   if (Object.keys(body).some(key => !keys.includes(key))) throw new Error("Unexpected WebMCP argument");
-  if (operation === "discover" && body.query !== undefined &&
+  if ((operation === "discover" || operation === "verify") && body.query !== undefined &&
       (typeof body.query !== "string" || [...body.query].length > 128 || /\p{Cc}/u.test(body.query))) {
     throw new Error("WebMCP query must be at most 128 characters with no control characters");
   }
@@ -29,7 +29,8 @@ export function webMCPRequest(operation, args) {
 export function assertWebMCPResult(operation, data) {
   if (data?.untrusted !== true || typeof data.result?.supported !== "boolean" ||
       (operation === "invoke" && (data.requires_verification !== true || !data.result.supported)) ||
-      (operation === "discover" && data.result.supported && !Array.isArray(data.result.tools))) {
+      (operation === "discover" && data.result.supported && !Array.isArray(data.result.tools)) ||
+      (operation === "verify" && data.result.supported && !Array.isArray(data.result.tools))) {
     throw new Error("Incomplete WebMCP response. Verify effects independently; do not retry.");
   }
 }

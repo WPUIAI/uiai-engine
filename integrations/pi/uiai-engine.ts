@@ -208,7 +208,7 @@ function cleanBody(body: Record<string, any>) {
 	return Object.fromEntries(Object.entries(body).filter(([, value]) => value !== undefined));
 }
 
-async function webMCP(operation: "status" | "discover" | "invoke", params: Record<string, any>) {
+async function webMCP(operation: "status" | "discover" | "invoke" | "verify", params: Record<string, any>) {
 	const { path, body } = webMCPRequest(operation, params);
 	const data = await callEngine(path, { method: "POST", redirect: "error", body: JSON.stringify(body) });
 	assertWebMCPResult(operation, data);
@@ -981,6 +981,17 @@ export default function uiaiEngineExtension(pi: ExtensionAPI) {
 			confirmed: Type.Boolean({ const: true, description: "True only after independent authorization for this specific action" }),
 		}, { additionalProperties: false }),
 		async execute(_toolCallId, params) { return webMCP("invoke", params); },
+	});
+
+	pi.registerTool({
+		name: "uiai_browser_webmcp_verify",
+		label: "UIAI Browser WebMCP Verify",
+		description: "Independent read-back after an invoke. Re-reads the live registry (no tool_ref needed, so it works after invoke consumed the ref), confirms a named tool is still registered, and surfaces schema drift. Cross-check the invoke's effect against the returned snapshot; the callback alone is not proof.",
+		parameters: Type.Object({
+			session_id: webMCPSession,
+			query: Type.Optional(Type.String({ maxLength: 128, pattern: "^[^\\u0000-\\u001f\\u007f-\\u009f]*$", description: "Optional exact tool name to verify; omit to verify the whole registry" })),
+		}, { additionalProperties: false }),
+		async execute(_toolCallId, params) { return webMCP("verify", params); },
 	});
 
 	pi.registerTool({
