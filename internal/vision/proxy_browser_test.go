@@ -210,3 +210,100 @@ func TestProxiedIdentityUnboundBindingFailsClosed(t *testing.T) {
 		t.Fatalf("wrong error: %v", err)
 	}
 }
+
+// TestProxiedCoherenceBlockMode (#341): an identity whose locale/TZ is
+// incoherent with the proxy egress region is refused when coherence_mode=block.
+func TestProxiedCoherenceBlockMode(t *testing.T) {
+	if !browserTestsEnabled() {
+		t.Skip("set UIAI_BROWSER_TESTS=1")
+	}
+	siteURL, haveLAN := lanTestSite(t)
+	if !haveLAN {
+		t.Skip("no global-unicast IPv4")
+	}
+	px, _, _ := startTestProxy(t)
+	pool, err := NewPoolWithConfig(PoolConfig{MaxPages: 2, AllowPrivateURLs: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	manager := NewSessionManagerWithPoolsOptions(pool, SessionLimits{MaxGlobal: 4, IdleTTL: time.Minute})
+	defer manager.StopReconciler()
+	pp, err := proxypool.NewWithPolicy([]proxypool.Endpoint{{Server: px.URL, Label: "us", Region: "US"}}, "", nil, "block")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.SetProxyPool(pp)
+
+	// German identity through a US proxy: incoherent.
+	id := &identity.Identity{ID: "de-in-us", Seed: 7, FingerprintPreset: identity.PresetCustom, ProxyBinding: "us", Locale: "de-DE", Timezone: "Europe/Berlin"}
+	if _, _, err := manager.OpenWithIdentity(siteURL, 800, 600, DefaultHostScope(), id); err == nil {
+		t.Fatal("incoherent identity+proxy accepted in block mode")
+	} else if !strings.Contains(err.Error(), "incoherent") {
+		t.Fatalf("wrong error: %v", err)
+	}
+
+	// Coherent identity opens fine.
+	ok := &identity.Identity{ID: "us-ok", Seed: 8, FingerprintPreset: identity.PresetCustom, ProxyBinding: "us", Locale: "en-US", Timezone: "America/New_York"}
+	sess, _, err := manager.OpenWithIdentity(siteURL, 800, 600, DefaultHostScope(), ok)
+	if err != nil {
+		t.Fatalf("coherent identity refused: %v", err)
+	}
+	manager.Close(sess.ID)
+}
+
+// TestProxiedGuardrailDeniedTarget (#341): a target outside authorized_targets
+// egresses directly — the proxy never sees its navigation.
+func TestProxiedGuardrailDeniedTarget(t *testing.T) {
+	if !browserTestsEnabled() {
+		t.Skip("set UIAI_BROWSER_TESTS=1")
+	}
+	allowed, haveLAN := lanTestSite(t)
+	if !haveLAN {
+		t.Skip("no global-unicast IPv4")
+	}
+	// A second 0.0.0.0 site on a different port, also LAN-reachable but NOT
+	// in the allowlist.
+	denied, _ := lanTestSite(t)
+	allowedOrigin := strings.TrimSuffix(allowed, "/")
+
+	px, mu, seen := startTestProxy(t)
+	pool, err := NewPoolWithConfig(PoolConfig{MaxPages: 3, AllowPrivateURLs: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	manager := NewSessionManagerWithPoolsOptions(pool, SessionLimits{MaxGlobal: 5, IdleTTL: time.Minute})
+	defer manager.StopReconciler()
+	pp, err := proxypool.NewWithPolicy([]proxypool.Endpoint{{Server: px.URL, Label: "p"}}, "", []string{allowedOrigin}, "warn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.SetProxyPool(pp)
+
+	id := &identity.Identity{ID: "guarded", Seed: 9, ProxyBinding: "p"}
+	id.Derive()
+
+	// Authorized target: proxy sees it.
+	sessA, _, err := manager.OpenWithIdentity(allowed, 800, 600, DefaultHostScope(), id)
+	if err != nil {
+		t.Fatalf("open allowed: %v", err)
+	}
+	manager.Close(sessA.ID)
+	// Denied target: proxy must NOT see it (direct egress).
+	sessB, _, err := manager.OpenWithIdentity(denied, 800, 600, DefaultHostScope(), id)
+	if err != nil {
+		t.Fatalf("open denied: %v", err)
+	}
+	manager.Close(sessB.ID)
+
+	s := strings.Join(seenCopy(mu, seen), "|")
+	allowedHost := strings.TrimPrefix(allowed, "http://")
+	deniedHost := strings.TrimPrefix(denied, "http://")
+	if !strings.Contains(s, allowedHost) {
+		t.Errorf("authorized target did not egress through proxy: %s", s)
+	}
+	if strings.Contains(s, deniedHost) {
+		t.Errorf("denied target egressed through proxy anyway: %s", s)
+	}
+}

@@ -66,11 +66,25 @@ type Pool struct {
 	rotation string
 	rr       int
 	sticky   map[string]string
+	// authorizedTargets is the #341 guardrail allowlist: when non-empty,
+	// proxy rotation applies only to session targets whose origin matches a
+	// prefix. Empty = allow-all (historic behavior).
+	authorizedTargets []string
+	// coherenceMode: "warn" (default) logs/surfaces locale-vs-geo mismatches;
+	// "block" makes OpenWithIdentity refuse an incoherent identity+proxy pair.
+	coherenceMode string
 }
 
 // New validates and constructs a pool. Empty endpoints are rejected; duplicate
 // servers are collapsed.
 func New(endpoints []Endpoint, rotation string) (*Pool, error) {
+	return NewWithPolicy(endpoints, rotation, nil, "")
+}
+
+// NewWithPolicy constructs a pool with the #341 guardrail allowlist and
+// coherence mode. authorizedTargets empty = allow-all; coherenceMode "" or
+// "warn" = surface mismatches, "block" = refuse them.
+func NewWithPolicy(endpoints []Endpoint, rotation string, authorizedTargets []string, coherenceMode string) (*Pool, error) {
 	if len(endpoints) == 0 {
 		return nil, fmt.Errorf("proxy pool requires at least one endpoint")
 	}
@@ -81,12 +95,21 @@ func New(endpoints []Endpoint, rotation string) (*Pool, error) {
 	default:
 		return nil, fmt.Errorf("unknown rotation policy %q", rotation)
 	}
+	switch coherenceMode {
+	case "", "warn":
+		coherenceMode = "warn"
+	case "block":
+	default:
+		return nil, fmt.Errorf("unknown coherence mode %q", coherenceMode)
+	}
 	p := &Pool{
-		byLabel:  map[string]int{},
-		byServer: map[string]int{},
-		health:   map[string]*state{},
-		rotation: rotation,
-		sticky:   map[string]string{},
+		byLabel:           map[string]int{},
+		byServer:          map[string]int{},
+		health:            map[string]*state{},
+		rotation:          rotation,
+		sticky:            map[string]string{},
+		authorizedTargets: authorizedTargets,
+		coherenceMode:     coherenceMode,
 	}
 	for _, ep := range endpoints {
 		ep.Server = strings.TrimSpace(ep.Server)
@@ -250,3 +273,25 @@ func (p *Pool) Endpoints() []Endpoint {
 
 // Rotation reports the active policy.
 func (p *Pool) Rotation() string { return p.rotation }
+
+// CoherenceMode reports the locale/TZ-vs-geo policy ("warn" or "block").
+func (p *Pool) CoherenceMode() string { return p.coherenceMode }
+
+// TargetAuthorized reports whether proxy rotation should apply to a session
+// target at the given URL (#341 guardrail). An empty allowlist authorizes
+// everything; otherwise the target URL must prefix-match an allowlist entry
+// (the same matcher semantics as StealthOptions.AppliesTo, #87).
+func (p *Pool) TargetAuthorized(url string) bool {
+	p.mu.Lock()
+	targets := p.authorizedTargets
+	p.mu.Unlock()
+	if len(targets) == 0 {
+		return true
+	}
+	for _, t := range targets {
+		if t != "" && strings.HasPrefix(url, strings.TrimSuffix(t, "/")) {
+			return true
+		}
+	}
+	return false
+}

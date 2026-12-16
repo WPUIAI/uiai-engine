@@ -111,6 +111,14 @@ func ApplyIdentity(page *rod.Page, id *identity.Identity, base StealthOptions) e
 	st.MemoryGB = id.DeviceMemoryGB
 
 	js := st.StealthEvalJS()
+	// #341/#87 guardrail: the automation scrub applies only to authorized
+	// targets. The identity fingerprint (UA/locale/TZ/hardware) above always
+	// applies — only the stealth JS is gated by the allowlist.
+	if js != "" && len(base.AuthorizedTargets) > 0 {
+		if origin := pageOrigin(page); origin != "" && !st.AppliesTo(origin) {
+			js = ""
+		}
+	}
 	if js != "" {
 		// Register for future documents: CDP evaluates the IIFE expression.
 		if _, err := ctx.EvalOnNewDocument(js); err != nil {
@@ -131,6 +139,23 @@ func ApplyIdentity(page *rod.Page, id *identity.Identity, base StealthOptions) e
 		}
 	}
 	return nil
+}
+
+// pageOrigin best-effort reads the page's current origin for allowlist
+// gating. about:blank and failed reads yield "" (callers fail open).
+func pageOrigin(page *rod.Page) string {
+	if page == nil {
+		return ""
+	}
+	res, err := page.Context(context.Background()).Timeout(2 * time.Second).Eval(`() => location.origin`)
+	if err != nil {
+		return ""
+	}
+	s := res.Value.Str()
+	if s == "null" || s == "" {
+		return ""
+	}
+	return s
 }
 
 // IdentityStealthOptions converts a first-class identity into the StealthOptions

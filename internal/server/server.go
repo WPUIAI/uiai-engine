@@ -27,9 +27,9 @@ import (
 	"github.com/WPUIAI/uiai-engine/internal/identity"
 	"github.com/WPUIAI/uiai-engine/internal/intelligence"
 	"github.com/WPUIAI/uiai-engine/internal/license"
-	"github.com/WPUIAI/uiai-engine/internal/proxypool"
 	"github.com/WPUIAI/uiai-engine/internal/media"
 	"github.com/WPUIAI/uiai-engine/internal/observability"
+	"github.com/WPUIAI/uiai-engine/internal/proxypool"
 	"github.com/WPUIAI/uiai-engine/internal/ratelimit"
 	"github.com/WPUIAI/uiai-engine/internal/routes"
 	"github.com/WPUIAI/uiai-engine/internal/storage"
@@ -285,12 +285,12 @@ func New(cfg *config.Config) *Engine {
 			for _, e := range cfg.Vision.ProxyPool.Endpoints {
 				eps = append(eps, proxypool.Endpoint{Server: e.Server, Label: e.Label, Region: e.Region})
 			}
-			pp, perr := proxypool.New(eps, cfg.Vision.ProxyPool.Rotation)
+			pp, perr := proxypool.NewWithPolicy(eps, cfg.Vision.ProxyPool.Rotation, cfg.Vision.ProxyPool.AuthorizedTargets, cfg.Vision.ProxyPool.CoherenceMode)
 			if perr != nil {
 				log.Printf("[proxy] egress pool disabled: %v", perr)
 			} else {
 				sessionMgr.SetProxyPool(pp)
-				log.Printf("[proxy] egress pool ready: %d endpoint(s), rotation=%s", len(eps), pp.Rotation())
+				log.Printf("[proxy] egress pool ready: %d endpoint(s), rotation=%s, guardrail=%d target(s), coherence=%s", len(eps), pp.Rotation(), len(cfg.Vision.ProxyPool.AuthorizedTargets), pp.CoherenceMode())
 			}
 		}
 	}
@@ -517,6 +517,10 @@ func (e *Engine) mountRoutes() {
 	// #338: first-class identity CRUD + export/import.
 	r.Route("/api/identities", func(r chi.Router) {
 		routes.MountIdentityRoutes(r, e.identities)
+	})
+	// #339/#341: egress proxy pool health + endpoints.
+	r.Route("/api/proxy-pool", func(r chi.Router) {
+		routes.MountProxyPoolRoutes(r, e.sessions)
 	})
 
 	r.Route("/api/session", func(r chi.Router) {

@@ -287,6 +287,13 @@ type ProxyPoolConfig struct {
 	Endpoints []ProxyEndpointConfig `yaml:"endpoints"`
 	// Rotation: round_robin (default), least_used, or sticky.
 	Rotation string `yaml:"rotation,omitempty"`
+	// AuthorizedTargets is the #341 guardrail allowlist: when non-empty,
+	// proxy rotation applies only to session targets whose origin prefix-
+	// matches an entry. Empty = allow-all.
+	AuthorizedTargets []string `yaml:"authorized_targets,omitempty"`
+	// CoherenceMode: "warn" (default) surfaces locale/TZ-vs-proxy-geo
+	// mismatches; "block" refuses an incoherent identity+proxy pair.
+	CoherenceMode string `yaml:"coherence_mode,omitempty"`
 }
 
 // ProxyEndpointConfig is one pooled proxy egress.

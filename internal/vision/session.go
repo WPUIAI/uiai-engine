@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/WPUIAI/uiai-engine/internal/events"
 	"github.com/WPUIAI/uiai-engine/internal/evidencepwa"
 	"github.com/WPUIAI/uiai-engine/internal/focusapacket"
 	"github.com/WPUIAI/uiai-engine/internal/identity"
@@ -334,16 +335,41 @@ func (sm *SessionManager) OpenWithIdentity(url string, width, height int, scope 
 		if sm.proxies == nil {
 			return nil, nil, fmt.Errorf("identity %q binds proxy %q but no proxy pool is configured", id.ID, binding)
 		}
-		resolved, ok := sm.proxies.Resolve(binding)
-		if !ok {
-			return nil, nil, fmt.Errorf("identity %q proxy binding %q does not resolve (expected label, server, or proxy URL)", id.ID, binding)
+		// #341 guardrail: rotation applies only to authorized targets. An
+		// unauthorized target egresses directly (no proxy) and is audited.
+		if !sm.proxies.TargetAuthorized(url) {
+			events.Emit("proxy.rotation_denied",
+				map[string]any{"identity": id.ID},
+				[]string{"session", "proxy"},
+				map[string]any{"identity": id.ID, "binding": binding, "url": url, "reason": "target origin not in authorized_targets"})
+			log.Printf("[session] proxy binding %q skipped for %s (not an authorized target)", binding, focusapacket.SanitizeURL(url))
+		} else {
+			resolved, ok := sm.proxies.Resolve(binding)
+			if !ok {
+				return nil, nil, fmt.Errorf("identity %q proxy binding %q does not resolve (expected label, server, or proxy URL)", id.ID, binding)
+			}
+			// #341 coherence: locale/TZ vs proxy egress geo.
+			if warns := proxypool.CheckCoherence(id.Locale, id.Timezone, resolved.Region); len(warns) > 0 {
+				if sm.proxies.CoherenceMode() == "block" {
+					return nil, nil, fmt.Errorf("identity %q is incoherent with proxy %s: %s", id.ID, resolved.Server, warns[0].Message)
+				}
+				msgs := make([]string, 0, len(warns))
+				for _, w := range warns {
+					msgs = append(msgs, w.Message)
+					log.Printf("[session] coherence warning (%s): %s", id.ID, w.Message)
+				}
+				events.Emit("proxy.coherence_warning",
+					map[string]any{"identity": id.ID, "proxy": resolved.Server},
+					[]string{"session", "proxy"},
+					map[string]any{"identity": id.ID, "proxy": resolved.Server, "region": resolved.Region, "warnings": msgs})
+			}
+			ep = resolved
+			src, err := sm.proxiedSourceFor(ep)
+			if err != nil {
+				return nil, nil, err
+			}
+			source = src
 		}
-		ep = resolved
-		src, err := sm.proxiedSourceFor(ep)
-		if err != nil {
-			return nil, nil, err
-		}
-		source = src
 	}
 	sess, snap, err := sm.openOnceWithSource(source, url, width, height, scope)
 	if err != nil {
