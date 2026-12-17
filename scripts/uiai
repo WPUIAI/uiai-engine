@@ -11,7 +11,9 @@ FORMAT="compact"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/uiai-http-auth.sh"
 SCOPE_ARGS=()
 if [[ -n "${UIAI_EVIDENCE_SCOPE_JSON:-}" ]]; then
-  jq -e 'type == "object"' >/dev/null <<<"$UIAI_EVIDENCE_SCOPE_JSON" || { printf 'uiai: UIAI_EVIDENCE_SCOPE_JSON must be a JSON object\n' >&2; exit 4; }
+  UIAI_SCOPE_HINT='UIAI_EVIDENCE_SCOPE_JSON must be a JSON object; minimal valid value is {}; known keys: project_ref, project_root, workstream_ref, workset_ref, callgraph_ref, workpoint_ref, workpoint_id, work_item_ref, continuity_ref, continuity_id, work_items'
+  jq empty <<<"$UIAI_EVIDENCE_SCOPE_JSON" 2>/dev/null || { printf 'uiai: UIAI_EVIDENCE_SCOPE_JSON is not valid JSON — %s\n' "$UIAI_SCOPE_HINT" >&2; exit 4; }
+  jq -e 'type == "object"' >/dev/null <<<"$UIAI_EVIDENCE_SCOPE_JSON" || { printf 'uiai: %s\n' "$UIAI_SCOPE_HINT" >&2; exit 4; }
   jq -e '[.project_ref,.project_root,.workstream_ref,.workset_ref,.callgraph_ref,.workpoint_ref,.workpoint_id,.work_item_ref,.continuity_ref,.continuity_id] | map(select(type == "string")) | all(explode | all(. >= 32 and . != 127))' >/dev/null <<<"$UIAI_EVIDENCE_SCOPE_JSON" || { printf 'uiai: evidence scope header values must not contain control characters\n' >&2; exit 4; }
   while IFS=$'\t' read -r header value; do
     [[ -n "$value" ]] && SCOPE_ARGS+=(-H "$header: $value")
@@ -51,8 +53,10 @@ Commands:
   packet compose <json-file|->    Compose Focusa research diagnostics packet
   markdown <url> [--selector S] [--max-chars N] [--mode main_content|full] [--format json|markdown|jsonl] [--include-images]
                                   One-shot public URL to uiai.source_markdown.v1
-  research packet [--query Q|--url URL] [--goal G] [--out PATH]
-                                  One-command search/open/read/diagnose/packet/cleanup proof
+  research packet [--query Q|--url URL] [--provider ID] [--goal G] [--out PATH]
+                                  [--width N] [--height N] [--max-chars N] [-h]
+                                  One-command search/open/read/diagnose/packet/cleanup proof;
+                                  falls back across ready search providers when the default fails
   session open <url> [--width N] [--height N]
   session read <sid> [--selector S] [--max-chars N] [--format text|markdown] [--mode main_content|full]
   session snapshot <sid>
@@ -82,7 +86,10 @@ Environment:
   UIAI_ENGINE_URL                Default: http://localhost:7456
   UIAI_API_KEY                   Optional X-API-Key auth for remote/auth routes
   UIAI_BEARER_TOKEN              Optional bearer auth alternative
-  UIAI_EVIDENCE_SCOPE_JSON       Complete Focusa evidence-scope object for artifact-producing commands
+  UIAI_EVIDENCE_SCOPE_JSON       Focusa evidence-scope JSON object for artifact-producing commands
+                                  (minimal valid value: {}); keys: project_ref, project_root,
+                                  workstream_ref, workset_ref, callgraph_ref, workpoint_ref,
+                                  workpoint_id, work_item_ref, continuity_ref, continuity_id, work_items
   UIAI_CLI_TIMEOUT_SECONDS       Default: UIAI_TIMEOUT_SECONDS, UIAI_SMOKE_TIMEOUT_SECONDS, or 30 (#354)
 
 Exit codes:
@@ -297,28 +304,50 @@ cmd_packet() {
   esac
 }
 
+research_packet_usage() {
+  printf '%s\n' \
+    "usage: uiai research packet (--query Q | --url URL) [options]" \
+    "" \
+    "  --query Q        search for Q and open the top result" \
+    "  --url URL        open a specific URL (skips search)" \
+    "  --provider ID    pin a search provider (ddg, brave, exa, tavily, searxng, wikipedia);" \
+    "                   default: engine default, falling back across ready providers" \
+    "  --goal G         research goal (default: 'UIAI research packet')" \
+    "  --out PATH       packet report path (default: /tmp/uiai-research-packet.json)" \
+    "  --width N        browser width (default: 1280)" \
+    "  --height N       browser height (default: 800)" \
+    "  --max-chars N    max characters to read from the page (default: 2000)" \
+    "  -h, --help       show this help" \
+    "" \
+    "requires UIAI_EVIDENCE_SCOPE_JSON: a JSON object; minimal valid value is {}." \
+    "known keys: project_ref, project_root, workstream_ref, workset_ref, callgraph_ref," \
+    "workpoint_ref, workpoint_id, work_item_ref, continuity_ref, continuity_id, work_items"
+}
+
 cmd_research() {
   local sub="${1:-}"; shift || true
   case "$sub" in
     packet)
-      local query="" url="" goal="UIAI research packet" out="/tmp/uiai-research-packet.json" width=1280 height=800 max_chars=2000
+      local query="" url="" provider="" goal="UIAI research packet" out="/tmp/uiai-research-packet.json" width=1280 height=800 max_chars=2000
       while [[ $# -gt 0 ]]; do
         case "$1" in
           --query) query="${2:-}"; shift 2 ;;
           --url) url="${2:-}"; shift 2 ;;
+          --provider) provider="${2:-}"; shift 2 ;;
           --goal) goal="${2:-}"; shift 2 ;;
           --out) out="${2:-}"; shift 2 ;;
           --width) width="${2:-}"; shift 2 ;;
           --height) height="${2:-}"; shift 2 ;;
           --max-chars) max_chars="${2:-}"; shift 2 ;;
-          *) err "unknown research packet option: $1"; exit 2 ;;
+          -h|--help) research_packet_usage; exit 0 ;;
+          *) err "unknown research packet option: $1"; research_packet_usage >&2; exit 2 ;;
         esac
       done
-      [[ -n "$query" || -n "$url" ]] || { err "usage: uiai research packet [--query Q|--url URL] [--goal G] [--out PATH]"; exit 2; }
+      [[ -n "$query" || -n "$url" ]] || { err "research packet requires --query or --url"; research_packet_usage >&2; exit 2; }
       FORMAT="$FORMAT" ENGINE_URL="$ENGINE_URL" TIMEOUT_SECONDS="$TIMEOUT_SECONDS" UIAI_API_KEY="${UIAI_API_KEY:-}" UIAI_BEARER_TOKEN="${UIAI_BEARER_TOKEN:-}" UIAI_EVIDENCE_SCOPE_JSON="${UIAI_EVIDENCE_SCOPE_JSON:-}" \
-      python3 - "$query" "$url" "$goal" "$out" "$width" "$height" "$max_chars" <<'PY'
+      python3 - "$query" "$url" "$goal" "$out" "$width" "$height" "$max_chars" "$provider" <<'PY'
 import json, os, sys, urllib.request, urllib.error
-query, url, goal, out, width, height, max_chars = sys.argv[1:8]
+query, url, goal, out, width, height, max_chars, provider = sys.argv[1:9]
 engine=os.environ.get('ENGINE_URL','http://localhost:7456').rstrip('/')
 timeout=int(os.environ.get('TIMEOUT_SECONDS','30'))
 fmt=os.environ.get('FORMAT','compact')
@@ -328,11 +357,15 @@ if os.environ.get('UIAI_API_KEY'):
 elif os.environ.get('UIAI_BEARER_TOKEN'):
     headers['Authorization']='Bearer '+os.environ['UIAI_BEARER_TOKEN']
 scope_json=os.environ.get('UIAI_EVIDENCE_SCOPE_JSON','')
-if not scope_json:
-    raise SystemExit('uiai research packet: UIAI_EVIDENCE_SCOPE_JSON is required')
-scope=json.loads(scope_json)
+SCOPE_HELP='UIAI_EVIDENCE_SCOPE_JSON must be a JSON object; minimal valid value is {}; known keys: project_ref, project_root, workstream_ref, workset_ref, callgraph_ref, workpoint_ref, workpoint_id, work_item_ref, continuity_ref, continuity_id, work_items'
+if not scope_json.strip():
+    raise SystemExit('uiai research packet: UIAI_EVIDENCE_SCOPE_JSON is required — '+SCOPE_HELP)
+try:
+    scope=json.loads(scope_json)
+except json.JSONDecodeError as e:
+    raise SystemExit(f'uiai research packet: UIAI_EVIDENCE_SCOPE_JSON is not valid JSON ({e}) — '+SCOPE_HELP)
 if not isinstance(scope,dict):
-    raise SystemExit('uiai research packet: UIAI_EVIDENCE_SCOPE_JSON must be an object')
+    raise SystemExit('uiai research packet: '+SCOPE_HELP)
 for header, keys in {
     'X-UIAI-Project-Ref':['project_ref','project_root'], 'X-UIAI-Workstream-Ref':['workstream_ref'],
     'X-UIAI-Workset-Ref':['workset_ref'], 'X-UIAI-CallGraph-Ref':['callgraph_ref'],
@@ -372,17 +405,73 @@ def require_delivery(body, operation):
                 if found: return found
         return ''
     if find_raw(body): raise SystemExit(f'{operation}: raw artifact field returned')
+    # #355: an empty evidence scope is served UNSEALED (#299): no EPWA publication,
+    # no canonical URLs, top-level delivery_state "unsealed". That is a valid
+    # delivery for ad-hoc (non evidence-bound) work, so accept it instead of
+    # demanding a ready sealed binding — this is what makes the documented minimal
+    # scope {} produce a working packet over the default HTTP endpoint.
+    if body.get('delivery_state')=='unsealed' or body.get('artifact_payload_posture')=='unsealed_no_epwa_scope':
+        return delivery
     if delivery.get('schema')!='uiai.epwa_delivery.v1' or delivery.get('state')!='ready' or body.get('delivery_state')!='ready' or (delivery.get('artifact') or {}).get('artifact_ref')!=body.get('artifact_ref'):
         raise SystemExit(f"{operation}: EPWA delivery not ready ({delivery.get('recovery_ref') or 'invalid binding'})")
     if not str(epwa.get('record_url','')).startswith('https://') or not str(epwa.get('portable_url','')).startswith('https://') or body.get('artifact_url')!=epwa.get('record_url') or body.get('portable_url')!=epwa.get('portable_url'):
         raise SystemExit(f'{operation}: canonical HTTPS EPWA URLs missing')
     return delivery
 
+def discover_candidates():
+    try:
+        inv=req('GET','/api/search/providers')
+    except SystemExit:
+        return [None]
+    default_p=inv.get('default_provider') or ''
+    providers=inv.get('providers') or []
+    ready=[p for p in providers if p.get('status')=='ready' and p.get('id')]
+    def cap_rank(p):
+        caps=p.get('capabilities') or []
+        if 'web_search' in caps: return 0
+        if 'encyclopedia_search' in caps: return 1
+        return 2
+    candidates=[]
+    if default_p: candidates.append(default_p)
+    for p in sorted(ready,key=cap_rank):
+        pid=p.get('id')
+        if pid not in candidates: candidates.append(pid)
+    return candidates or [None]
+
+def search_with_fallback(pinned):
+    tried=[]
+    candidates=[pinned] if pinned else discover_candidates()
+    for c in candidates:
+        body={'query':query,'limit':1}
+        if c: body['provider']=c
+        label=c or '(server default)'
+        try:
+            data=req('POST','/api/search',body)
+        except SystemExit as e:
+            payload={}
+            try: payload=json.loads(e.code) if isinstance(e.code,str) else {}
+            except Exception: payload={}
+            err=payload.get('error')
+            reason=err.get('error') if isinstance(err,dict) else err
+            entry={'provider':label,'ok':False,'status':payload.get('status')}
+            if reason: entry['reason']=reason
+            msg=(err.get('message') if isinstance(err,dict) else payload.get('message')) or ''
+            if msg: entry['message']=str(msg)[:140]
+            tried.append(entry)
+            if pinned: raise
+            continue
+        tried.append({'provider':label,'ok':True})
+        return data,tried
+    return None,tried
+
 responses=[]
 search=None
 selected_url=url
+providers_tried=[]
 if query:
-    search=req('POST','/api/search',{'query':query,'limit':1})
+    search,providers_tried=search_with_fallback(provider)
+    if search is None:
+        raise SystemExit(json.dumps({'ok':False,'status':503,'error':{'id':'search_providers_exhausted','message':'no search provider could serve this query; see providers_tried','providers_tried':providers_tried}},indent=2))
     require_delivery(search,'search')
     responses.append(search)
     results=search.get('results') or []
@@ -438,7 +527,7 @@ finally:
         except Exception:
             session_closed=False
 
-report={'schema':'uiai.cli_research_summary.v2','posture':'client_summary_non_evidence','ok':True,'partial':bool(steps and any(s.get('partial') for s in steps)),'steps':steps,'query':query or None,'selected_url':selected_url,'session_id':sid,'session_closed':session_closed,'out':out,'packet':packet}
+report={'schema':'uiai.cli_research_summary.v3','posture':'client_summary_non_evidence','ok':True,'partial':bool(steps and any(s.get('partial') for s in steps)),'steps':steps,'query':query or None,'selected_url':selected_url,'session_id':sid,'session_closed':session_closed,'providers_tried':providers_tried,'out':out,'packet':packet}
 with open(out,'w') as f: json.dump(report,f,indent=2)
 if fmt == 'json':
     print(json.dumps(report,separators=(',',':')))
@@ -447,10 +536,11 @@ elif fmt == 'pretty':
 else:
     rf=packet.get('recommended_focusa',{}) if isinstance(packet,dict) else {}
     partial_flag='partial' if report.get('partial') else 'complete'
-    print(f"research packet ok ({partial_flag}): out={out} url={selected_url} session_closed={session_closed} schema={packet.get('schema')} evidence_refs={len(packet.get('evidence_refs',[]))} preferred_tool={rf.get('preferred_tool')}")
+    pt=', '.join((t['provider']+'=ok') if t.get('ok') else (t['provider']+'='+str(t.get('reason') or t.get('status') or 'fail')) for t in providers_tried)
+    print(f"research packet ok ({partial_flag}): out={out} url={selected_url} session_closed={session_closed} schema={packet.get('schema')} evidence_refs={len(packet.get('evidence_refs',[]))} preferred_tool={rf.get('preferred_tool')} providers_tried=[{pt}]")
 PY
       ;;
-    *) err "usage: uiai research packet [--query Q|--url URL] [--goal G] [--out PATH]"; exit 2 ;;
+    *) err "unknown research subcommand: ${sub:-} (expected: packet)"; research_packet_usage >&2; exit 2 ;;
   esac
 }
 
