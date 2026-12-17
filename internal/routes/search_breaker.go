@@ -38,6 +38,11 @@ type SearchRuntime struct {
 	mu                sync.Mutex
 	now               func() time.Time
 	circuits          map[string]searchCircuit
+	// escalator is the #357 browser-escalation glue. It is set once at server
+	// startup (before any request is served) and read-only thereafter, so it
+	// needs no lock. A nil value means vision is unavailable and challenges stay
+	// hard errors.
+	escalator SearchBrowserEscalator
 }
 type searchCircuitStatus struct {
 	State               string `json:"state"`
@@ -50,6 +55,17 @@ type searchCircuitOpenError struct{ retryAfter int }
 func (*searchCircuitOpenError) Error() string { return "search provider circuit is cooling down" }
 func newSearchBreakers(now func() time.Time) *SearchRuntime {
 	return &SearchRuntime{now: now, circuits: make(map[string]searchCircuit)}
+}
+
+// SetBrowserEscalator wires the #357 browser-escalation glue. It is intended to
+// be called once at server startup, before requests are served; the field is
+// read-only thereafter, so no locking is required. Passing nil disables
+// escalation (challenges remain hard errors).
+func (b *SearchRuntime) SetBrowserEscalator(e SearchBrowserEscalator) {
+	if b == nil {
+		return
+	}
+	b.escalator = e
 }
 func searchBreakersFor(req *http.Request) *SearchRuntime {
 	b, _ := req.Context().Value(searchBreakersKey{}).(*SearchRuntime)

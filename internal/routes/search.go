@@ -56,11 +56,15 @@ type searchResult struct {
 }
 
 type searchResponse struct {
-	Schema          string                  `json:"schema"`
-	Provider        string                  `json:"provider"`
-	Query           string                  `json:"query"`
-	Count           int                     `json:"count"`
-	Cached          bool                    `json:"cached"`
+	Schema   string `json:"schema"`
+	Provider string `json:"provider"`
+	Query    string `json:"query"`
+	Count    int    `json:"count"`
+	Cached   bool   `json:"cached"`
+	// Path names which transport answered (#357): "http" for a direct provider
+	// fetch, "browser_escalated" when a provider challenge was resolved by
+	// re-running the query in a managed browser session.
+	Path            string                  `json:"path"`
 	CacheTTLSeconds int                     `json:"cache_ttl_seconds"`
 	Results         []searchResult          `json:"results"`
 	Next            []string                `json:"next"`
@@ -197,6 +201,27 @@ func runSearch(w http.ResponseWriter, httpReq *http.Request, cfg *config.Config,
 			break
 		}
 	}
+	// #357: a provider challenge is not a dead end. When the browser-escalation
+	// glue is wired (vision available), re-run the challenged query in a managed
+	// browser session before surfacing the challenge as a hard error. A failed or
+	// unavailable escalation falls through to the challenge error handling below.
+	if err != nil {
+		var challenge *upstreamSearchError
+		if errors.As(err, &challenge) && challenge.setupReason == "provider_challenge" {
+			if runtime := searchBreakersFor(httpReq); runtime != nil && runtime.escalator != nil {
+				escResults, ok, escErr := runtime.escalator.EscalateSearch(httpReq.Context(), provider, query, limit)
+				if escErr == nil && ok {
+					escResults = deduplicateSearchResults(escResults)
+					annotateSearchEvidence(escResults, provider, query)
+					if ttl > 0 {
+						setCachedSearch(provider, query, limit, escResults, time.Now().Add(ttl))
+					}
+					writeSearchResponsePath(w, httpReq, cfg, provider, query, escResults, false, ttl, "browser_escalated")
+					return
+				}
+			}
+		}
+	}
 	var spacing *searchRequestSpacingError
 	if errors.As(err, &spacing) {
 		failure := researchSearchFailure(cfg, provider, err)
@@ -318,12 +343,20 @@ func searchCacheTTL() time.Duration {
 }
 
 func writeSearchResponse(w http.ResponseWriter, req *http.Request, cfg *config.Config, provider, query string, results []searchResult, cached bool, ttl time.Duration, details ...searchResearchDetails) {
+	writeSearchResponsePath(w, req, cfg, provider, query, results, cached, ttl, "http", details...)
+}
+
+// writeSearchResponsePath is writeSearchResponse with an explicit transport
+// path receipt (#357): "http" for a direct provider fetch, "browser_escalated"
+// when a challenge was resolved through a managed browser session.
+func writeSearchResponsePath(w http.ResponseWriter, req *http.Request, cfg *config.Config, provider, query string, results []searchResult, cached bool, ttl time.Duration, path string, details ...searchResearchDetails) {
 	response := searchResponse{
 		Schema:          "uiai.search_results.v1",
 		Provider:        provider,
 		Query:           query,
 		Count:           len(results),
 		Cached:          cached,
+		Path:            path,
 		CacheTTLSeconds: int(ttl / time.Second),
 		Results:         results,
 		Next:            []string{"browser_open a selected result URL", "browser_read page text", "browser_diagnostics on navigation failure", "cite selected result with evidence_ref"},

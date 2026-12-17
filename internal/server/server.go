@@ -374,6 +374,12 @@ func (e *Engine) mountRoutes() {
 
 	// Health (no auth)
 	visionEnabled := !e.cfg.Server.DisableVision
+	// #357: wire the search→browser escalation glue so a challenged HTTP search
+	// provider can be re-run in a managed browser session. Gated on vision so a
+	// vision-disabled engine keeps today's hard-challenge behavior.
+	if visionEnabled {
+		searchRuntime.SetBrowserEscalator(routes.NewBrowserEscalator(e.vision, e.cfg))
+	}
 	r.Route("/api/health", func(r chi.Router) {
 		routes.MountHealth(r, e.cfg, e.ai)
 		routes.MountBrowserHealth(r, e.vision, visionEnabled, e.sessions, e.cfg, searchRuntime)
