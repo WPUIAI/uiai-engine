@@ -61,6 +61,7 @@ func TestSessionManagerScopeIsolation(t *testing.T) {
 type fakePool struct{}
 
 func (f *fakePool) GetPage() (*rod.Page, error)                          { return nil, nil }
+func (f *fakePool) GetPageSession() (*rod.Page, error)                   { return f.GetPage() }
 func (f *fakePool) ReleasePage(*rod.Page)                                {}
 func (f *fakePool) ValidateNavigationURL(string) error                   { return nil }
 func (f *fakePool) IsBrowserAlive() bool                                 { return true }

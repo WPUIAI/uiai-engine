@@ -637,7 +637,10 @@ func (sm *SessionManager) openOnceWithSource(source PoolSource, url string, widt
 	// continuous load: no diff-and-heal pass could ever complete while opens
 	// were running — exactly when leaks happen.
 	sm.targetTransitions.RLock()
-	page, err := source.GetPage()
+	// #352: a session holds its page for its whole lifetime, so acquire a session
+	// lease the pool's stuck-operation watchdog will never reclaim (it is released
+	// on Close). Operations keep using GetPage and remain watchdog-bounded.
+	page, err := source.GetPageSession()
 	if err != nil {
 		sm.targetTransitions.RUnlock()
 		return nil, nil, fmt.Errorf("failed to get page: %w", err)

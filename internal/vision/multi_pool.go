@@ -70,6 +70,36 @@ func (mp *MultiPool) GetPage() (*rod.Page, error) {
 	return nil, ErrQueueFull
 }
 
+// GetPageSession acquires a page for a long-lived session (#352), delegating to
+// the selected sub-pool's session-aware acquisition so the sub-pool watchdog
+// never reclaims it.
+func (mp *MultiPool) GetPageSession() (*rod.Page, error) {
+	if mp == nil || len(mp.pools) == 0 {
+		return nil, errors.New("multi pool unavailable")
+	}
+	n := uint64(len(mp.pools))
+	start := atomic.AddUint64(&mp.rrCount, 1)
+	var lastErr error
+	for i := uint64(0); i < n; i++ {
+		pool := mp.nextPool(start + i)
+		if pool == nil {
+			continue
+		}
+		page, err := pool.GetPageSession()
+		if err == nil {
+			mp.mu.Lock()
+			mp.owners[page] = pool
+			mp.mu.Unlock()
+			return page, nil
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, ErrQueueFull
+}
+
 func (mp *MultiPool) ReleasePage(page *rod.Page) {
 	if page == nil || mp == nil {
 		return

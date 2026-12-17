@@ -34,6 +34,13 @@ const (
 // These are ready to navigate immediately, eliminating page creation latency (~50ms each).
 const WarmPageCount = 1
 
+// pageLease records when a pool page was checked out and whether the checkout
+// is a long-lived session (exempt from the #352 stuck-task watchdog).
+type pageLease struct {
+	since   time.Time
+	session bool
+}
+
 type Pool struct {
 	mu sync.Mutex
 	// launchMu serializes browser launches and keeps them OFF p.mu so a
@@ -64,6 +71,16 @@ type Pool struct {
 	derivedUAs   []string
 	userAgentSrc userAgentSource
 	active       int // number of pages currently checked out
+	// #352: per-page lease tracking so a hung operation can be reclaimed by the
+	// watchdog instead of pinning a pool slot forever. Session leases are exempt
+	// (the SessionManager owns their lifecycle); operation leases older than
+	// taskMaxAge are closed and their slot released.
+	checkedOut       map[*rod.Page]pageLease // guarded by p.mu
+	taskMaxAge       time.Duration
+	watchdogInterval time.Duration
+	watchdogDone     chan struct{}
+	watchdogStop     sync.Once
+	watchdogReclaims int64 // atomic: total leases reclaimed by the watchdog
 	// Launch settings resolved once per pool from config/env.
 	launchSettings poolLaunchSettings
 	// Screenshot cache: avoids redundant Chrome renders
@@ -89,6 +106,12 @@ const (
 	// Chrome's renderer process leaks memory over time (~1-5MB per page navigation).
 	RecycleAfter = 200
 )
+
+// DefaultTaskMaxAge bounds a single operation's hold on a pool page (#352).
+// Legitimate operations are bounded by their own timeouts (navigate 18s,
+// screenshot 30s default), so an operation lease held this long is almost
+// certainly hung and its slot can be reclaimed safely.
+const DefaultTaskMaxAge = 90 * time.Second
 
 type ScreenshotOpts struct {
 	URL      string
@@ -130,6 +153,11 @@ type PoolConfig struct {
 	// anti-detection fingerprint so sign-in/challenge pages see a
 	// non-automation environment. Zero value = plain pool behavior.
 	Stealth StealthOptions
+	// TaskMaxAge bounds how long one operation may hold a pool page (#352). A
+	// hung operation (network/CDP call that never returns) has its lease
+	// reclaimed after this long so the slot is not pinned forever. Session-held
+	// pages are exempt. Zero/negative uses DefaultTaskMaxAge.
+	TaskMaxAge time.Duration
 }
 
 func NewPool(maxPages int) (*Pool, error) {
@@ -149,6 +177,10 @@ func NewPoolWithConfig(cfg PoolConfig) (*Pool, error) {
 	if err != nil {
 		return nil, err
 	}
+	taskMaxAge := cfg.TaskMaxAge
+	if taskMaxAge <= 0 {
+		taskMaxAge = DefaultTaskMaxAge
+	}
 	p := &Pool{
 		launchSettings:   settings,
 		keepAlive:        cfg.KeepAlive,
@@ -159,7 +191,14 @@ func NewPoolWithConfig(cfg PoolConfig) (*Pool, error) {
 		queueMax:         MaxQueueDepth,
 		blockPrivateURLs: !cfg.AllowPrivateURLs,
 		stealth:          cfg.Stealth,
+		checkedOut:       make(map[*rod.Page]pageLease),
+		taskMaxAge:       taskMaxAge,
+		watchdogInterval: 10 * time.Second,
+		watchdogDone:     make(chan struct{}),
 	}
+	// #352: reclaim operation leases that outlive taskMaxAge so a hung task
+	// cannot pin every pool slot forever (the reported "all sessions 503" state).
+	go p.runLeaseWatchdog()
 
 	// Lazy launch: Chrome is NOT started here. It starts on first getPage().
 	// This saves ~411MB of RAM when no screenshots are being requested.
@@ -532,9 +571,12 @@ var ErrQueueFull = fmt.Errorf("queue full")
 // ErrQueueTimeout is returned when a request waited too long in the queue.
 var ErrQueueTimeout = fmt.Errorf("queue timeout")
 
-func (p *Pool) getPage() (*rod.Page, error) { return p.getPagePrio(true) }
+func (p *Pool) getPage() (*rod.Page, error) { return p.getPagePrio(true, false) }
 
-func (p *Pool) getPagePrio(interactive bool) (*rod.Page, error) {
+// getPagePrio acquires a page. interactive=true gives queue priority; session=true
+// marks the lease long-lived so the #352 watchdog never reclaims it (the
+// SessionManager releases it on Close).
+func (p *Pool) getPagePrio(interactive, session bool) (*rod.Page, error) {
 	p.mu.Lock()
 
 	// Cancel idle timer — browser is being used
@@ -571,6 +613,7 @@ func (p *Pool) getPagePrio(interactive bool) (*rod.Page, error) {
 		if p.isBrowserAlive() {
 			p.mu.Lock()
 			p.active++
+			p.checkedOut[page] = pageLease{since: time.Now(), session: session}
 			p.mu.Unlock()
 			return page, nil
 		}
@@ -604,7 +647,7 @@ func (p *Pool) getPagePrio(interactive bool) (*rod.Page, error) {
 				if restartErr := p.restartBrowserSafe(); restartErr != nil {
 					return nil, fmt.Errorf("browser restart failed: %w", restartErr)
 				}
-				return p.getPagePrio(interactive)
+				return p.getPagePrio(interactive, session)
 			} else {
 				p.mu.Unlock()
 				return nil, err
@@ -612,6 +655,7 @@ func (p *Pool) getPagePrio(interactive bool) (*rod.Page, error) {
 		}
 		p.created++
 		p.active++
+		p.checkedOut[page] = pageLease{since: time.Now(), session: session}
 		p.mu.Unlock()
 		return page, nil
 	}
@@ -656,6 +700,7 @@ func (p *Pool) getPagePrio(interactive bool) (*rod.Page, error) {
 			p.mu.Lock()
 			p.recordQueueWaitSampleLocked(waitMs)
 			p.active++
+			p.checkedOut[page] = pageLease{since: time.Now(), session: session}
 			p.mu.Unlock()
 			return page, nil
 		case <-time.After(QueueWaitMax):
@@ -675,13 +720,20 @@ func prioName(interactive bool) string {
 
 // GetPage returns a page from the pool (exported for interactive routes)
 func (p *Pool) GetPage() (*rod.Page, error) {
-	return p.getPagePrio(true)
+	return p.getPagePrio(true, false)
+}
+
+// GetPageSession acquires a page for a long-lived session (#352). The lease is
+// exempt from the stuck-task watchdog because the SessionManager owns the page's
+// lifecycle and releases it on Close.
+func (p *Pool) GetPageSession() (*rod.Page, error) {
+	return p.getPagePrio(true, true)
 }
 
 // GetPageBatch returns a page at batch priority: it defers to queued
 // interactive callers until the starvation window elapses (C-010-12).
 func (p *Pool) GetPageBatch() (*rod.Page, error) {
-	return p.getPagePrio(false)
+	return p.getPagePrio(false, false)
 }
 
 // BatchStarvationMs bounds how long batch defers to interactive waiters.
@@ -829,6 +881,20 @@ func (p *Pool) releasePage(page *rod.Page) {
 	if page == nil {
 		return
 	}
+	// #352: idempotency guard. If the lease watchdog already reclaimed this page
+	// (closed it, decremented active/created, dropped the lease), a late release
+	// from the still-hung operation must not double-decrement or republish a page
+	// the watchdog already closed.
+	p.mu.Lock()
+	_, tracked := p.checkedOut[page]
+	if tracked {
+		delete(p.checkedOut, page)
+	}
+	p.mu.Unlock()
+	if !tracked {
+		log.Printf("[vision] releasePage: lease already reclaimed by watchdog; skipping")
+		return
+	}
 	// about:blank never clears browser cookies or prior-origin storage. Dispose
 	// the entire partition before allowing this capacity slot to be reused.
 	if err := closePoolPage(page); err != nil {
@@ -875,6 +941,58 @@ func (p *Pool) releasePage(page *rod.Page) {
 			log.Printf("[vision] discarded pool page cleanup failed: %v", err)
 		}
 	}
+}
+
+// runLeaseWatchdog periodically reclaims operation leases that outlived
+// taskMaxAge (#352). Session leases are never reclaimed here. It runs for the
+// pool's lifetime and stops when Close() closes watchdogDone.
+func (p *Pool) runLeaseWatchdog() {
+	ticker := time.NewTicker(p.watchdogInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-p.watchdogDone:
+			return
+		case <-ticker.C:
+			p.reclaimStuckLeases()
+		}
+	}
+}
+
+// reclaimStuckLeases closes and releases operation leases held longer than
+// taskMaxAge, freeing pool slots a hung operation would otherwise pin forever
+// (#352). Returns the number of leases reclaimed.
+func (p *Pool) reclaimStuckLeases() int {
+	now := time.Now()
+	type stuckLease struct {
+		page *rod.Page
+		held time.Duration
+	}
+	var stuck []stuckLease
+	p.mu.Lock()
+	for page, lease := range p.checkedOut {
+		if lease.session {
+			continue // SessionManager owns session pages; never watchdog-reclaim them.
+		}
+		if held := now.Sub(lease.since); held >= p.taskMaxAge {
+			stuck = append(stuck, stuckLease{page: page, held: held})
+			delete(p.checkedOut, page)
+			p.active--
+			p.created--
+		}
+	}
+	p.scheduleIdleShutdown()
+	p.mu.Unlock()
+	for _, s := range stuck {
+		if err := closePoolPage(s.page); err != nil {
+			log.Printf("[vision] watchdog page disposal failed: %v", err)
+		}
+		log.Printf("[vision] watchdog reclaimed stuck operation lease (held %s >= max %s); slot released", s.held, p.taskMaxAge)
+	}
+	if len(stuck) > 0 {
+		atomic.AddInt64(&p.watchdogReclaims, int64(len(stuck)))
+	}
+	return len(stuck)
 }
 
 // scheduleIdleShutdown starts or resets the idle timer.
@@ -1310,6 +1428,7 @@ func extractDOMReport(page *rod.Page) string {
 }
 
 func (p *Pool) Close() {
+	p.watchdogStop.Do(func() { close(p.watchdogDone) })
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.idleTimer != nil {
@@ -1395,6 +1514,20 @@ func (p *Pool) Stats() map[string]any {
 		uaSource = string(userAgentSourceUnknown)
 	}
 
+	// #352: lease observability — oldest operation lease age + session count so a
+	// saturated/pinned pool is diagnosable without a restart.
+	oldestOpLeaseMs := int64(0)
+	sessionPages := 0
+	for _, lease := range p.checkedOut {
+		if lease.session {
+			sessionPages++
+			continue
+		}
+		if ms := time.Since(lease.since).Milliseconds(); ms > oldestOpLeaseMs {
+			oldestOpLeaseMs = ms
+		}
+	}
+
 	stats := map[string]any{
 		"max_pages":        p.maxPages,
 		"webmcp_requested": p.launchSettings.webMCP,
@@ -1411,7 +1544,12 @@ func (p *Pool) Stats() map[string]any {
 		"fail_count":       p.failCount,
 		"screenshot_count": atomic.LoadInt64(&p.screenshotCount),
 		"recycle_every":    RecycleAfter,
-		"rss_pressure":     p.rssPressureSnapshotLocked(),
+		// #352: lease watchdog observability.
+		"oldest_operation_lease_ms": oldestOpLeaseMs,
+		"session_pages":             sessionPages,
+		"watchdog_reclaims":         atomic.LoadInt64(&p.watchdogReclaims),
+		"task_max_age_ms":           p.taskMaxAge.Milliseconds(),
+		"rss_pressure":              p.rssPressureSnapshotLocked(),
 		"queue": map[string]any{
 			"depth":         atomic.LoadInt64(&p.queued),
 			"max":           p.queueMax,

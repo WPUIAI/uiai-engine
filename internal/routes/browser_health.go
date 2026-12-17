@@ -333,23 +333,31 @@ func browserHealthPayload(pool vision.PoolSource, visionEnabled bool, sessions *
 	currentCapacity := currentBrowserCapacity(activePages, availablePages, maxPages, intFromAny(queue["depth"]))
 	historicalPressure := historicalBrowserPressure(queue, failCount)
 	return map[string]any{
-		"status":              status,
-		"service":             "uiai-browser",
-		"generated_at":        time.Now().UTC().Format(time.RFC3339),
-		"browser_alive":       stats["browser_alive"],
-		"browser_state":       stats["browser_state"],
-		"browser_pid":         stats["browser_pid"],
-		"max_pages":           stats["max_pages"],
-		"created_pages":       stats["created_pages"],
-		"available_pages":     stats["available_pages"],
-		"active_pages":        stats["active_pages"],
-		"screenshot_count":    stats["screenshot_count"],
-		"fail_count":          stats["fail_count"],
-		"queue":               stats["queue"],
-		"multi_pool":          stats["multi_pool"],
-		"browser_count":       stats["browser_count"],
-		"alive_browsers":      stats["alive_browsers"],
-		"pools":               stats["pools"],
+		"status":           status,
+		"service":          "uiai-browser",
+		"generated_at":     time.Now().UTC().Format(time.RFC3339),
+		"browser_alive":    stats["browser_alive"],
+		"browser_state":    stats["browser_state"],
+		"browser_pid":      stats["browser_pid"],
+		"max_pages":        stats["max_pages"],
+		"created_pages":    stats["created_pages"],
+		"available_pages":  stats["available_pages"],
+		"active_pages":     stats["active_pages"],
+		"screenshot_count": stats["screenshot_count"],
+		"fail_count":       stats["fail_count"],
+		"queue":            stats["queue"],
+		// #352: lease-watchdog observability so operators can see whether a hung
+		// operation is being reclaimed instead of silently pinning pool slots.
+		"lease_watchdog": map[string]any{
+			"task_max_age_ms":           stats["task_max_age_ms"],
+			"oldest_operation_lease_ms": stats["oldest_operation_lease_ms"],
+			"session_pages":             stats["session_pages"],
+			"watchdog_reclaims":         stats["watchdog_reclaims"],
+		},
+		"multi_pool":     stats["multi_pool"],
+		"browser_count":  stats["browser_count"],
+		"alive_browsers": stats["alive_browsers"],
+		"pools":          stats["pools"],
 		// #349: effective user-agent source + derived list so operators can see
 		// whether the pool UA is pinned, derived from the live browser, or default.
 		"user_agent":          stats["user_agent"],

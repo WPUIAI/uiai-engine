@@ -24,7 +24,10 @@ import (
 
 type screenshotSharePool struct{}
 
-func (screenshotSharePool) GetPage() (*rod.Page, error)        { return nil, errors.New("unused") }
+func (screenshotSharePool) GetPage() (*rod.Page, error) { return nil, errors.New("unused") }
+func (screenshotSharePool) GetPageSession() (*rod.Page, error) {
+	return screenshotSharePool{}.GetPage()
+}
 func (screenshotSharePool) ReleasePage(*rod.Page)              {}
 func (screenshotSharePool) ValidateNavigationURL(string) error { return nil }
 func (screenshotSharePool) IsBrowserAlive() bool               { return true }

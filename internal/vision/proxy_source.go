@@ -99,6 +99,11 @@ func (s *proxiedSource) GetPage() (*rod.Page, error) {
 	return page, nil
 }
 
+// GetPageSession aliases GetPage for proxiedSource (#352): proxied pages are
+// tracked by this source's own live counter, not the native pool's lease
+// watchdog, so there is no session/operation lease distinction to make.
+func (s *proxiedSource) GetPageSession() (*rod.Page, error) { return s.GetPage() }
+
 // ReleasePage closes the page: proxied pages never return to the native pool
 // (their context, cookies, and proxy affinity belong to this source alone).
 func (s *proxiedSource) ReleasePage(page *rod.Page) {
