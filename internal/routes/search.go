@@ -216,6 +216,7 @@ func runSearch(w http.ResponseWriter, httpReq *http.Request, cfg *config.Config,
 					if ttl > 0 {
 						setCachedSearch(provider, query, limit, escResults, time.Now().Add(ttl))
 					}
+					runtime.recordEscalation(provider)
 					writeSearchResponsePath(w, httpReq, cfg, provider, query, escResults, false, ttl, "browser_escalated")
 					return
 				}

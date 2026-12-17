@@ -147,3 +147,63 @@ func TestBrowserEscalatorRealBrowserRendersAndParses(t *testing.T) {
 		t.Fatalf("expected browser-rendered DDG results, ok=%v n=%d", ok, len(results))
 	}
 }
+
+func TestSearchRuntimeTelemetryCounters(t *testing.T) {
+	rt := NewSearchRuntime()
+	if got := rt.providerTelemetry("ddg"); got.ChallengeCount != 0 || got.EscalationCount != 0 {
+		t.Fatalf("fresh telemetry = %+v, want zeros", got)
+	}
+	rt.recordChallenge("ddg")
+	rt.recordChallenge("ddg")
+	rt.recordEscalation("ddg")
+	if got := rt.providerTelemetry("ddg"); got.ChallengeCount != 2 || got.EscalationCount != 1 {
+		t.Fatalf("telemetry = %+v, want challenges=2 escalations=1", got)
+	}
+	var nilRT *SearchRuntime
+	nilRT.recordChallenge("ddg")
+	nilRT.recordEscalation("ddg")
+	if got := nilRT.providerTelemetry("ddg"); got.ChallengeCount != 0 || got.EscalationCount != 0 {
+		t.Fatalf("nil-runtime telemetry = %+v, want zeros", got)
+	}
+}
+
+func TestSearchEscalationRecordsTelemetry(t *testing.T) {
+	server := challengeServer()
+	defer server.Close()
+	rt := NewSearchRuntime()
+	rt.SetBrowserEscalator(&fakeEscalator{
+		results: []searchResult{{Title: "Browser Result", URL: "https://browser.test/x"}},
+		ok:      true,
+	})
+	rec := runSearchEscalation(escalationCfg(server.URL), rt, "escalate-telemetry-delta", "ddg")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	got := rt.providerTelemetry("ddg")
+	if got.ChallengeCount != 1 {
+		t.Errorf("challenge_count = %d, want 1", got.ChallengeCount)
+	}
+	if got.EscalationCount != 1 {
+		t.Errorf("escalation_count = %d, want 1", got.EscalationCount)
+	}
+}
+
+func TestSearchProviderInventorySurfacesChallengeTelemetry(t *testing.T) {
+	rt := NewSearchRuntime()
+	rt.recordChallenge("ddg")
+	rt.recordEscalation("ddg")
+	cfg := &config.Config{Search: config.SearchConfig{Providers: map[string]config.SearchProviderConfig{
+		"ddg": {APIURL: "https://html.duckduckgo.com/html/"},
+	}}}
+	inv := buildSearchProviderInventory(cfg, rt)
+	for _, entry := range inv.providers {
+		if entry["id"] != "ddg" {
+			continue
+		}
+		if entry["challenge_count"] != 1 || entry["escalation_count"] != 1 {
+			t.Fatalf("inventory telemetry = challenge:%v escalation:%v, want 1/1", entry["challenge_count"], entry["escalation_count"])
+		}
+		return
+	}
+	t.Fatal("ddg missing from inventory")
+}

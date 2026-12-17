@@ -57,10 +57,13 @@ func executeSearchProvider(req *http.Request, cfg *config.Config, provider, quer
 		err = req.Context().Err()
 	}
 	if err != nil {
-		// #356: remember provider challenges so re-running the same query is cheap.
-		if ttl > 0 {
-			var use *upstreamSearchError
-			if errors.As(err, &use) && use.setupReason == "provider_challenge" {
+		var use *upstreamSearchError
+		if errors.As(err, &use) && use.setupReason == "provider_challenge" {
+			// #357 piece 4: count the real challenge. The negative-cache replay above
+			// returns early and is deliberately not counted.
+			runtime.recordChallenge(provider)
+			// #356: remember provider challenges so re-running the same query is cheap.
+			if ttl > 0 {
 				setCachedChallenge(provider, query, limit, use, searchClock(runtime).Add(searchChallengeBackoff))
 			}
 		}

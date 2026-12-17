@@ -194,6 +194,7 @@ func buildSearchProviderInventory(cfg *config.Config, breakers *SearchRuntime) s
 			setup.BrowserFallback = browserFallbackRecipe(id)
 		}
 		quota := breakers.quotaProjection(id)
+		telemetry := breakers.providerTelemetry(id)
 		providers = append(providers, map[string]any{
 			"id":                id,
 			"name":              meta.name,
@@ -204,6 +205,8 @@ func buildSearchProviderInventory(cfg *config.Config, breakers *SearchRuntime) s
 			"cache_ttl_seconds": int(searchCacheTTL() / time.Second),
 			"capabilities":      meta.capabilities,
 			"circuit":           circuit,
+			"challenge_count":   telemetry.ChallengeCount,
+			"escalation_count":  telemetry.EscalationCount,
 		})
 		if quota.Status != "unknown" {
 			providers[len(providers)-1]["quota"] = quota
