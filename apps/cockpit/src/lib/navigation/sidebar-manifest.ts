@@ -32,6 +32,7 @@ export const workspaceManifest: WorkspaceManifestEntry[] = [
   { id: "evidence", label: "Evidence", group: "prove", order: 10, route: "/evidence", icon: "◇", emphasis: "primary", state: "current", description: "Evidence and review outputs.", subsections: ["Current Workpoint", "Recent", "Needs capture", "Needs review", "Verified", "Reports"] },
   { id: "activity", label: "Activity", group: "prove", order: 20, route: "/activity", icon: "≋", emphasis: "quiet", state: "planned", description: "Now, approvals, and history.", subsections: ["Now", "Approvals", "History"] },
   { id: "nodes_services", label: "Nodes & Services", group: "system", order: 10, route: "/nodes-services", icon: "⌘", emphasis: "quiet", state: "planned", description: "Connected nodes and protected workers.", subsections: ["UIAI Engine", "Focusa Local", "Focusa Cloud", "AI API", "Pairing & Devices", "Capacity", "Sync", "Updates"] },
+  { id: "browser_fleet", label: "Browser Fleet", group: "system", order: 15, route: "/browser-fleet", icon: "⊞", emphasis: "quiet", state: "current", description: "Pool capacity, queue health, lease watchdog, and search providers.", subsections: ["Capacity", "Queue", "Lease Watchdog", "Providers", "Sessions"] },
   { id: "capabilities", label: "Capabilities", group: "system", order: 20, route: "/capabilities", icon: "✦", emphasis: "quiet", state: "planned", description: "Capability catalog and access state.", subsections: [] },
 ];
 

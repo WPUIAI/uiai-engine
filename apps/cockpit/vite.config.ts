@@ -25,6 +25,9 @@ export default defineConfig({
   // Keep mutable caches in this worktree, not a shared dependency directory.
   cacheDir: ".svelte-kit/vite-cache",
   server: { port: 1420, strictPort: true },
+  // Allow tailnet-served preview access (tailscale serve -> vite preview); the
+  // tailnet is the access boundary, but keep Vite's host check as defense-in-depth.
+  preview: { allowedHosts: [".tail2f4708.ts.net"] },
   build: { target: "es2022", sourcemap: true },
   clearScreen: false,
 });
