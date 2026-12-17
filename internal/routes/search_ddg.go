@@ -34,7 +34,7 @@ func searchDDG(ctx context.Context, cfg *config.Config, query string, limit int)
 	}
 	results, challenge, err := parseDDGResults(body, normalizeSearchLimit(limit))
 	if status == http.StatusAccepted || challenge {
-		return nil, &upstreamSearchError{status: status, message: "DuckDuckGo requested verification; automated retries and challenge bypass are disabled", setupReason: "provider_challenge"}
+		return nil, &upstreamSearchError{status: status, message: "DuckDuckGo challenged this HTTP request. The DDG provider is a pure HTTP scraper by design: it never opens a browser or solves challenges, so there is no retry or bypass toggle to enable. See setup.browser_fallback for a working browser recipe, or use a credentialed provider.", setupReason: "provider_challenge"}
 	}
 	if err != nil {
 		return nil, err

@@ -202,6 +202,40 @@ func TestDDGHTTPChallengeAndLocalSpacingRecovery(t *testing.T) {
 		t.Fatal("challenge automatically retried")
 	}
 }
+func TestDDGChallengeErrorNamesBrowserFallback(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(202)
+		_, _ = w.Write([]byte(`<form id="challenge-form">verify</form>`))
+	}))
+	defer server.Close()
+	cfg := &config.Config{Search: config.SearchConfig{DefaultProvider: "ddg", Providers: map[string]config.SearchProviderConfig{"ddg": {APIURL: server.URL}}}}
+	router := setupRouter(cfg, NewSearchRuntime())
+	out := httptest.NewRecorder()
+	router.ServeHTTP(out, httptest.NewRequest("GET", "/api/search/?q=ddg-fallback-hint&provider=ddg", nil))
+	if out.Code != 502 {
+		t.Fatalf("expected 502 challenge, got %d", out.Code)
+	}
+	var data map[string]any
+	if err := json.Unmarshal(out.Body.Bytes(), &data); err != nil {
+		t.Fatal(err)
+	}
+	// #353: the error must state the design truth, not imply a disabled toggle.
+	msg, _ := data["message"].(string)
+	if !strings.Contains(msg, "pure HTTP scraper by design") || !strings.Contains(msg, "no retry or bypass toggle") {
+		t.Fatalf("challenge message does not state the design truth: %q", msg)
+	}
+	setup, _ := data["setup"].(map[string]any)
+	if setup == nil {
+		t.Fatal("challenge error lost setup guidance")
+	}
+	fb, _ := setup["browser_fallback"].(string)
+	if !strings.Contains(fb, "html.duckduckgo.com/html/") || !strings.Contains(fb, "browser session") {
+		t.Fatalf("browser_fallback recipe missing or wrong: %q", fb)
+	}
+	if hint, _ := data["suggested_next_action"].(string); !strings.Contains(hint, "Browser fallback:") {
+		t.Fatalf("suggested_next_action lost the browser fallback: %q", hint)
+	}
+}
 func TestDDGTransportAndEndpointBoundaries(t *testing.T) {
 	for _, raw := range []string{"http://outside.test/html/", "https://user:SYNTHETIC_SECRET@html.duckduckgo.com/html/", "https://html.duckduckgo.com/html/?q=SYNTHETIC_SECRET", "https://outside.test/html/", "https://html.duckduckgo.com/html/#private"} {
 		cfg := &config.Config{Search: config.SearchConfig{Providers: map[string]config.SearchProviderConfig{"ddg": {APIURL: raw}}}}
