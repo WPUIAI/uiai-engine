@@ -3,7 +3,10 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENGINE_URL="${UIAI_ENGINE_URL:-http://localhost:7456}"
-TIMEOUT_SECONDS="${UIAI_CLI_TIMEOUT_SECONDS:-${UIAI_SMOKE_TIMEOUT_SECONDS:-20}}"
+# #354: default raised above the engine's ~20s session budget so a slow-but-alive
+# engine can return its diagnostic body before the client gives up. UIAI_TIMEOUT_SECONDS
+# is accepted as the intuitive alias between the CLI- and smoke-specific overrides.
+TIMEOUT_SECONDS="${UIAI_CLI_TIMEOUT_SECONDS:-${UIAI_TIMEOUT_SECONDS:-${UIAI_SMOKE_TIMEOUT_SECONDS:-30}}}"
 FORMAT="compact"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/uiai-http-auth.sh"
 SCOPE_ARGS=()
@@ -80,7 +83,7 @@ Environment:
   UIAI_API_KEY                   Optional X-API-Key auth for remote/auth routes
   UIAI_BEARER_TOKEN              Optional bearer auth alternative
   UIAI_EVIDENCE_SCOPE_JSON       Complete Focusa evidence-scope object for artifact-producing commands
-  UIAI_CLI_TIMEOUT_SECONDS       Default: UIAI_SMOKE_TIMEOUT_SECONDS or 20
+  UIAI_CLI_TIMEOUT_SECONDS       Default: UIAI_TIMEOUT_SECONDS, UIAI_SMOKE_TIMEOUT_SECONDS, or 30 (#354)
 
 Exit codes:
   0 success, 1 API/tool failure, 2 usage error, 3 dependency missing, 4 auth/config error
@@ -100,13 +103,21 @@ api() {
   elif [[ -n "$body" ]]; then
     args+=(-H "Content-Type: application/json" -d "$body")
   fi
-  local tmp status
+  local tmp status curl_rc=0
   tmp="$(mktemp)"
-  status="$(uiai_curl_auth "${args[@]}" -w '%{http_code}' -o "$tmp" || true)"
+  # Capture curl's exit code separately from the HTTP status (#354): a client
+  # timeout (curl 28) against a reachable-but-slow engine must not be reported
+  # as "unreachable"; only genuine transport failures deserve that word.
+  status="$(uiai_curl_auth "${args[@]}" -w '%{http_code}' -o "$tmp")" || curl_rc=$?
   # curl reports 000 when it never received an HTTP response (connection refused,
   # DNS failure, or timeout). That must not read as empty success (#297).
   if [[ ! "$status" =~ ^[0-9]+$ ]] || [[ "$status" == "000" ]]; then
-    err "engine unreachable at $ENGINE_URL (no HTTP response — connection refused/timeout?)"
+    case "$curl_rc" in
+      28) err "request to $ENGINE_URL$path timed out after ${TIMEOUT_SECONDS}s — the engine may be reachable but slower than the client budget and may still answer; retry or raise UIAI_CLI_TIMEOUT_SECONDS" ;;
+      7)  err "engine unreachable at $ENGINE_URL (connection refused — is uiai-engine running and listening?)" ;;
+      6)  err "engine host could not be resolved: $ENGINE_URL (DNS failure)" ;;
+      *)  err "engine unreachable at $ENGINE_URL (no HTTP response — curl exit $curl_rc)" ;;
+    esac
     if [[ -s "$tmp" ]]; then cat "$tmp" >&2; fi
     rm -f "$tmp"
     exit 3
@@ -167,8 +178,11 @@ format_error() {
     (v(.error_id) | "id: " + .),
     (v(.error_class) | "class: " + .),
     (v(.status) | "status: " + tostring),
+    (if has("retryable") then "retryable: " + (.retryable|tostring) else empty end),
     (v(.suggested_next_action) | "next: " + .),
-    (v(.diagnostics) | "diagnostics: " + .)'
+    (if ((.recover // []) | length) > 0 then "recover: " + (.recover | join(", ")) else empty end),
+    (v(.diagnostics) | "diagnostics: " + .),
+    (if (.details // null) != null then "details: " + (.details | tojson) else empty end)'
 }
 
 redact_auth_output() {
@@ -306,7 +320,7 @@ cmd_research() {
 import json, os, sys, urllib.request, urllib.error
 query, url, goal, out, width, height, max_chars = sys.argv[1:8]
 engine=os.environ.get('ENGINE_URL','http://localhost:7456').rstrip('/')
-timeout=int(os.environ.get('TIMEOUT_SECONDS','20'))
+timeout=int(os.environ.get('TIMEOUT_SECONDS','30'))
 fmt=os.environ.get('FORMAT','compact')
 headers={'Content-Type':'application/json'}
 if os.environ.get('UIAI_API_KEY'):
