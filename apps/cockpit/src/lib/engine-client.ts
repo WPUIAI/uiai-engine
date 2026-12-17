@@ -33,9 +33,20 @@ export class EngineDeliveryError extends Error {
   constructor(public readonly delivery: Partial<ArtifactDeliveryResult>, message: string) { super(message); this.name = "EngineDeliveryError"; }
 }
 
+/** Derive the engine URL from where this cockpit is served. Loopback serving -> the local
+ *  engine; remote/tailnet serving -> the same host on the engine port (7456), so a cockpit
+ *  reached via `tailscale serve` automatically talks to the engine on that same node with no
+ *  manual configuration. An explicit `uiai.engine.url` in localStorage still wins. */
+export function derivedEngineUrl(): string {
+  if (typeof window === "undefined") return DEFAULT_ENGINE_URL;
+  const host = window.location.hostname;
+  if (!host || host === "127.0.0.1" || host === "::1" || host === "localhost") return DEFAULT_ENGINE_URL;
+  return `${window.location.protocol}//${host}:7456`;
+}
+
 export function engineUrl(): string {
   if (typeof window === "undefined") return DEFAULT_ENGINE_URL;
-  return window.localStorage.getItem("uiai.engine.url") || DEFAULT_ENGINE_URL;
+  return window.localStorage.getItem("uiai.engine.url") || derivedEngineUrl();
 }
 
 export function selectEngineUrl(baseUrl: string): void {
