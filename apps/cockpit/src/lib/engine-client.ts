@@ -33,15 +33,19 @@ export class EngineDeliveryError extends Error {
   constructor(public readonly delivery: Partial<ArtifactDeliveryResult>, message: string) { super(message); this.name = "EngineDeliveryError"; }
 }
 
-/** Derive the engine URL from where this cockpit is served. Loopback serving -> the local
- *  engine; remote/tailnet serving -> the same host on the engine port (7456), so a cockpit
- *  reached via `tailscale serve` automatically talks to the engine on that same node with no
- *  manual configuration. An explicit `uiai.engine.url` in localStorage still wins. */
+/** Where the engine lives, derived from how this cockpit is served:
+ *  - Tauri desktop: the frontend is served from the asset protocol with no Vite proxy in
+ *    front of it, so talk to the local engine directly at its absolute URL.
+ *  - Web (vite preview / tailscale serve / funnel): the Vite server proxies `/api` and
+ *    `/health` to the engine on 127.0.0.1:7456, so a relative (same-origin) base URL works
+ *    from anywhere — localhost, the tailnet, or a public funnel — with no per-host port
+ *    guessing and no CORS. An explicit `uiai.engine.url` in localStorage still wins. */
 export function derivedEngineUrl(): string {
   if (typeof window === "undefined") return DEFAULT_ENGINE_URL;
-  const host = window.location.hostname;
-  if (!host || host === "127.0.0.1" || host === "::1" || host === "localhost") return DEFAULT_ENGINE_URL;
-  return `${window.location.protocol}//${host}:7456`;
+  const w = window as unknown as { __TAURI_INTERNALS__?: unknown; __TAURI__?: unknown };
+  const inTauri = Boolean(w.__TAURI_INTERNALS__ || w.__TAURI__) || window.location.protocol === "tauri:";
+  if (inTauri) return DEFAULT_ENGINE_URL;
+  return "";
 }
 
 export function engineUrl(): string {
