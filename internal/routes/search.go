@@ -26,6 +26,7 @@ const defaultSearchLimit = 5
 const maxSearchLimit = 20
 const defaultSearchCacheTTLSeconds = 3600
 const maxSearchCacheEntries = 512
+const searchChallengeBackoff = 60 * time.Second
 const maxSearchTitleChars = 200
 const maxSearchDescriptionChars = 500
 const maxSearchSourceChars = 120
@@ -87,6 +88,19 @@ var searchCache = struct {
 	sync.Mutex
 	entries map[string]searchCacheEntry
 }{entries: map[string]searchCacheEntry{}}
+
+// searchChallengeCacheEntry records a provider challenge so an agent that
+// re-runs the same challenged query is answered from cache instead of burning
+// another provider round-trip and DDG pacing slot (#356).
+type searchChallengeCacheEntry struct {
+	err       *upstreamSearchError
+	expiresAt time.Time
+}
+
+var searchChallengeCache = struct {
+	sync.Mutex
+	entries map[string]searchChallengeCacheEntry
+}{entries: map[string]searchChallengeCacheEntry{}}
 
 type braveWebResponse struct {
 	Web struct {
@@ -390,6 +404,40 @@ func setCachedSearch(provider, query string, limit int, results []searchResult, 
 }
 
 // Caller holds searchCache's lock; expiry has one owner for writes and health.
+func getCachedChallenge(provider, query string, limit int, now time.Time) (*upstreamSearchError, bool) {
+	key := searchCacheKey(provider, query, limit)
+	searchChallengeCache.Lock()
+	defer searchChallengeCache.Unlock()
+	entry, ok := searchChallengeCache.entries[key]
+	if !ok {
+		return nil, false
+	}
+	if !now.Before(entry.expiresAt) {
+		delete(searchChallengeCache.entries, key)
+		return nil, false
+	}
+	copied := *entry.err
+	return &copied, true
+}
+
+func setCachedChallenge(provider, query string, limit int, err *upstreamSearchError, expiresAt time.Time) {
+	key := searchCacheKey(provider, query, limit)
+	searchChallengeCache.Lock()
+	defer searchChallengeCache.Unlock()
+	if _, exists := searchChallengeCache.entries[key]; !exists && len(searchChallengeCache.entries) >= maxSearchCacheEntries {
+		oldest := ""
+		var expiry time.Time
+		for candidate, e := range searchChallengeCache.entries {
+			if oldest == "" || e.expiresAt.Before(expiry) || (e.expiresAt.Equal(expiry) && candidate < oldest) {
+				oldest = candidate
+				expiry = e.expiresAt
+			}
+		}
+		delete(searchChallengeCache.entries, oldest)
+	}
+	searchChallengeCache.entries[key] = searchChallengeCacheEntry{err: err, expiresAt: expiresAt}
+}
+
 func pruneExpiredSearchCacheLocked(now time.Time) {
 	for key, entry := range searchCache.entries {
 		if !now.Before(entry.ExpiresAt) {

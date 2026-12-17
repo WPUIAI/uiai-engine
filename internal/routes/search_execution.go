@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -21,12 +22,17 @@ func executeSearchProvider(req *http.Request, cfg *config.Config, provider, quer
 	if cfg != nil && cfg.Search.Providers[provider].Disabled {
 		return nil, false, fmt.Errorf("search provider %s is disabled by configuration", provider)
 	}
+	runtime := searchBreakersFor(req)
 	if ttl > 0 {
 		if cached, ok := getCachedSearch(provider, query, limit, time.Now()); ok {
 			return cached, true, nil
 		}
+		// #356: a recently challenged query is answered from the negative cache
+		// before it can burn another provider round-trip or DDG pacing slot.
+		if chErr, ok := getCachedChallenge(provider, query, limit, searchClock(runtime)); ok {
+			return nil, false, chErr
+		}
 	}
-	runtime := searchBreakersFor(req)
 	if provider == "ddg" {
 		if err := runtime.admitDDGRequest(); err != nil {
 			return nil, false, err
@@ -51,6 +57,13 @@ func executeSearchProvider(req *http.Request, cfg *config.Config, provider, quer
 		err = req.Context().Err()
 	}
 	if err != nil {
+		// #356: remember provider challenges so re-running the same query is cheap.
+		if ttl > 0 {
+			var use *upstreamSearchError
+			if errors.As(err, &use) && use.setupReason == "provider_challenge" {
+				setCachedChallenge(provider, query, limit, use, searchClock(runtime).Add(searchChallengeBackoff))
+			}
+		}
 		return nil, false, err
 	}
 	results = deduplicateSearchResults(results)
@@ -59,4 +72,14 @@ func executeSearchProvider(req *http.Request, cfg *config.Config, provider, quer
 		setCachedSearch(provider, query, limit, results, time.Now().Add(ttl))
 	}
 	return results, false, nil
+}
+
+// searchClock resolves the clock for cache/expiry decisions. Managed requests
+// carry the breaker runtime's (possibly test-controlled) clock; unmanaged
+// requests fall back to wall time.
+func searchClock(b *SearchRuntime) time.Time {
+	if b != nil && b.now != nil {
+		return b.now()
+	}
+	return time.Now()
 }
