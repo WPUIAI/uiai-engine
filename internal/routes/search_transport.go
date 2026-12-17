@@ -9,6 +9,7 @@ import (
 
 	"github.com/WPUIAI/uiai-engine/internal/config"
 	"github.com/WPUIAI/uiai-engine/internal/httpboundary"
+	"github.com/WPUIAI/uiai-engine/internal/searchtransport"
 )
 
 const maxSearchResponseBytes = 2 << 20
@@ -27,8 +28,11 @@ func searchJSON(req *http.Request, out any) error {
 }
 
 // searchBody is the bounded, origin-confined transport owner for JSON and HTML.
+// The transport is the shared uTLS Chrome-impersonating round tripper (#358):
+// every provider inherits a coherent Chrome JA3/JA4 + Sec-CH-UA persona, and
+// httpboundary preserves it across the origin-bound redirect wrapper.
 func searchBody(req *http.Request) ([]byte, int, error) {
-	client := httpboundary.OriginBoundClient(&http.Client{Timeout: 12 * time.Second})
+	client := httpboundary.OriginBoundClient(&http.Client{Timeout: 12 * time.Second, Transport: searchtransport.RoundTripper()})
 	resp, err := client.Do(req)
 	if err != nil {
 		if req.Context().Err() != nil {

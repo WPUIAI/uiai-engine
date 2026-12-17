@@ -33,7 +33,7 @@ func searchWikipediaContext(ctx context.Context, query string, limit int) ([]sea
 		return nil, err
 	}
 	httpReq.Header.Set("Accept", "application/json")
-	httpReq.Header.Set("User-Agent", "uiai-engine/agent-search (+https://github.com/WPUIAI/uiai-engine)")
+	// User-Agent + client hints come from the searchtransport Chrome persona (#358).
 
 	var decoded []any
 	if err := searchJSON(httpReq, &decoded); err != nil {

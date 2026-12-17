@@ -27,7 +27,9 @@ func searchDDG(ctx context.Context, cfg *config.Config, query string, limit int)
 		return nil, fmt.Errorf("invalid DuckDuckGo search request")
 	}
 	req.Header.Set("Accept", "text/html")
-	req.Header.Set("User-Agent", "uiai-engine/agent-search (+https://github.com/WPUIAI/uiai-engine)")
+	// No explicit User-Agent: the searchtransport Chrome persona (#358) injects
+	// a coherent UA + Sec-CH-UA + Accept-Language. An honest agent UA here would
+	// re-introduce the UA-vs-TLS-handshake inconsistency the persona removes.
 	body, status, err := searchBody(req)
 	if err != nil {
 		return nil, err

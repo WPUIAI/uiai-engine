@@ -108,8 +108,11 @@ func TestSearchWikipediaMapsOpenSearchResults(t *testing.T) {
 		if r.URL.Query().Get("action") != "opensearch" || r.URL.Query().Get("search") != "agent browser" || r.URL.Query().Get("limit") != "2" {
 			t.Fatalf("bad wikipedia query: %s", r.URL.RawQuery)
 		}
-		if !strings.Contains(r.Header.Get("User-Agent"), "uiai-engine") {
-			t.Fatalf("missing user-agent: %q", r.Header.Get("User-Agent"))
+		// #358: the honest `uiai-engine/agent-search` UA is replaced by the
+		// coherent Chrome persona (searchtransport), so the provider now
+		// advertises a Chrome UA aligned with its uTLS ClientHello.
+		if !strings.Contains(r.Header.Get("User-Agent"), "Chrome/") {
+			t.Fatalf("missing coherent Chrome user-agent: %q", r.Header.Get("User-Agent"))
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`["agent browser",["Agent Browser","Browser agent"],["first desc","second desc"],["https://en.wikipedia.org/wiki/Agent?token=secret#frag","https://en.wikipedia.org/wiki/Browser_agent"]]`))
