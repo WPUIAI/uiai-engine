@@ -458,6 +458,24 @@ cmd_markdown() {
   jq -cn --arg url "$url" --arg selector "$selector" --argjson max_chars "$max_chars" --arg mode "$mode" --arg format "$response_format" --argjson include_images "$include_images" --argjson include_links "$include_links" '{url:$url,max_chars:$max_chars,mode:$mode,format:$format,include_images:$include_images,include_links:$include_links} + (if $selector == "" then {} else {selector:$selector} end)' | { read -r body; api POST "/api/markdown" "$body"; } | emit
 }
 
+# uiai_duration_seconds converts a compact duration (e.g. 30s, 10m, 1h, 2d) to
+# whole seconds, for --stale-after session filters (#360).
+uiai_duration_seconds() {
+  local d="$1"
+  if [[ "$d" =~ ^([0-9]+)([smhd])$ ]]; then
+    local n="${BASH_REMATCH[1]}" u="${BASH_REMATCH[2]}"
+    case "$u" in
+      s) printf '%s\n' "$n" ;;
+      m) printf '%s\n' $((n * 60)) ;;
+      h) printf '%s\n' $((n * 3600)) ;;
+      d) printf '%s\n' $((n * 86400)) ;;
+    esac
+  else
+    err "invalid duration '$d' (use e.g. 30s, 10m, 1h, 2d)"
+    exit 2
+  fi
+}
+
 cmd_session() {
   local sub="${1:-}"; shift || true
   case "$sub" in
@@ -575,8 +593,56 @@ cmd_session() {
         *) err "usage: uiai session auth resolve|cancel <sid>"; exit 2 ;;
       esac
       ;;
-    close) [[ $# -ge 1 ]] || { err "usage: uiai session close <sid>"; exit 2; }; api DELETE "/api/session/$1" | emit ;;
-    *) err "usage: uiai session open|read|snapshot|diagnostics|webmcp|auth|close"; exit 2 ;;
+    list)
+      local json_out=false stale_after=""
+      while [[ $# -gt 0 ]]; do
+        case "$1" in
+          --json) json_out=true; shift ;;
+          --stale-after) stale_after="${2:-}"; shift 2 ;;
+          *) err "unknown session list option: $1"; exit 2 ;;
+        esac
+      done
+      local resp; resp="$(api GET "/api/sessions")"
+      if [[ -n "$stale_after" ]]; then
+        local stale_s; stale_s="$(uiai_duration_seconds "$stale_after")"
+        resp="$(jq -c --argjson s "$stale_s" '.sessions |= map(select((.age_seconds // 0) >= $s)) | .count = (.sessions | length)' <<<"$resp")"
+      fi
+      if [[ "$json_out" == true || "$FORMAT" == json || "$FORMAT" == pretty ]]; then
+        jq . <<<"$resp"
+      else
+        jq -r '.sessions[]? | [.id, (.state // "-"), (((.age_seconds // 0)|tostring) + "s"), (((.idle_seconds // 0)|tostring) + "s"), (if .holds_vision_slot then "yes" else "no" end), ((.nav_count // 0)|tostring), ((.snap_count // 0)|tostring), (.url // "-")] | @tsv' <<<"$resp" \
+          | awk -F'\t' 'BEGIN { printf "%-12s %-7s %-9s %-9s %-5s %-5s %-5s %s\n", "ID", "STATE", "AGE", "IDLE", "SLOT", "NAV", "SNAP", "URL" } { printf "%-12s %-7s %-9s %-9s %-5s %-5s %-5s %s\n", $1, $2, $3, $4, $5, $6, $7, $8 }'
+        local n; n="$(jq -r '.count // 0' <<<"$resp")"
+        printf '%s session(s)\n' "$n" >&2
+      fi
+      ;;
+    close)
+      local sid="" stale_after=""
+      while [[ $# -gt 0 ]]; do
+        case "$1" in
+          --stale-after) stale_after="${2:-}"; shift 2 ;;
+          -*) err "unknown session close option: $1"; exit 2 ;;
+          *) sid="$1"; shift ;;
+        esac
+      done
+      if [[ -n "$sid" ]]; then
+        api DELETE "/api/session/$sid" | emit
+      elif [[ -n "$stale_after" ]]; then
+        local stale_s; stale_s="$(uiai_duration_seconds "$stale_after")"
+        local ids; ids="$(api GET "/api/sessions" | jq -r --argjson s "$stale_s" '.sessions[]? | select((.age_seconds // 0) >= $s) | .id')"
+        if [[ -z "$ids" ]]; then
+          printf 'no sessions older than %s\n' "$stale_after" >&2
+        else
+          local id
+          while IFS= read -r id; do
+            [[ -n "$id" ]] && api DELETE "/api/session/$id" | emit
+          done <<<"$ids"
+        fi
+      else
+        err "usage: uiai session close <sid> | --stale-after <duration>"; exit 2
+      fi
+      ;;
+    *) err "usage: uiai session open|read|snapshot|diagnostics|webmcp|auth|list|close"; exit 2 ;;
   esac
 }
 

@@ -27,12 +27,17 @@ func MountBrowserHealth(r chi.Router, pool vision.PoolSource, visionEnabled bool
 		case <-done:
 			writeJSON(w, status, payload)
 		case <-time.After(900 * time.Millisecond):
+			degradedSessions := 0
+			if sessions != nil {
+				degradedSessions = sessions.CountAll()
+			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"status":              "degraded",
 				"degraded_reason":     "health_deadline_exceeded",
 				"deadline_ms":         900,
 				"schema":              "uiai.browser_health.degraded.v1",
 				"generated_at":        time.Now().UTC().Format(time.RFC3339),
+				"session_count":       degradedSessions,
 				"recommended_actions": []string{"retry_once", "check /api/session", "inspect worker logs"},
 			})
 		}
@@ -366,6 +371,9 @@ func browserHealthPayload(pool vision.PoolSource, visionEnabled bool, sessions *
 		"diagnostics_enabled": true,
 		"eval_async_enabled":  true,
 		"agent_pressure":      agentPressureSummary(stats, reconcilerSnapshot(sessions), cfg, states...),
+		// #360: live session count so a degraded/503 report shows how many
+		// sessions are alive (leak / pool-exhaustion diagnosis, ties into #352).
+		"session_count": stats["session_count"],
 		// #80: fleet attribution — active sessions grouped by actor.
 		"sessions_by_actor": stats["sessions_by_actor"],
 		// #303: operator-set session policy is reported so capacity planning

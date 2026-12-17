@@ -962,6 +962,16 @@ func (s *Session) PageTargetID() string {
 	return string(s.page.TargetID)
 }
 
+// HoldsPoolSlot reports whether this session currently occupies a live browser
+// page (#360). Pool-opened and externally-registered sessions alike hold a page
+// while alive; this is the "is it occupying a browser slot" signal operators
+// need when diagnosing pool exhaustion (#352) and stale-session leaks.
+func (s *Session) HoldsPoolSlot() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.page != nil
+}
+
 func (s *Session) touch() {
 	s.LastUsed = time.Now()
 	s.SnapCount++

@@ -51,16 +51,9 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 		return
 	}
 
-	// List all sessions
+	// List all sessions (#360: enumeration is shared with GET /api/sessions).
 	r.Get("/", func(w http.ResponseWriter, req *http.Request) {
-		sessions := sm.List()
-		out := make([]map[string]any, 0, len(sessions))
-		for _, s := range sessions {
-			out = append(out, sessionInfoPayload(s))
-		}
-		limits := sm.Limits()
-		writeJSON(w, 200, map[string]any{"sessions": out, "count": len(out), "max": limits.MaxPerScope, "max_sessions": limits.MaxPerScope,
-			"max_global": limits.MaxGlobal, "idle_ttl_minutes": int(limits.IdleTTL.Minutes())})
+		WriteSessionList(w, sm)
 	})
 
 	// Open a new session
@@ -1422,6 +1415,11 @@ func sessionInfoPayload(sess *vision.Session) map[string]any {
 		"snap_count":  sess.SnapCount,
 		"actor_ref":   sess.ActorRef,
 		"lease_state": sess.LeaseState(),
+		// #360: enumeration diagnostics — age/idle, and whether the session is
+		// occupying a vision-pool slot (pool-exhaustion / leak diagnosis).
+		"age_seconds":       int(time.Since(sess.CreatedAt).Seconds()),
+		"idle_seconds":      int(time.Since(sess.LastUsed).Seconds()),
+		"holds_vision_slot": sess.HoldsPoolSlot(),
 	}
 	if challenge := sess.CurrentAuthChallenge(); challenge != nil {
 		out["auth_challenge"] = challenge
@@ -1436,6 +1434,37 @@ func sessionInfoPayload(sess *vision.Session) map[string]any {
 		out["lease"] = lease
 	}
 	return out
+}
+
+// sessionListPayload builds the session-enumeration payload. Each session
+// carries age/idle seconds, a derived active/idle state, and whether it holds a
+// vision-pool slot (#360), so operators can spot leaks and cleanup candidates.
+func sessionListPayload(sm *vision.SessionManager) map[string]any {
+	sessions := sm.List()
+	limits := sm.Limits()
+	out := make([]map[string]any, 0, len(sessions))
+	for _, s := range sessions {
+		info := sessionInfoPayload(s)
+		idle, _ := info["idle_seconds"].(int)
+		if limits.IdleTTL > 0 && idle >= int(limits.IdleTTL.Seconds()) {
+			info["state"] = "idle"
+		} else {
+			info["state"] = "active"
+		}
+		out = append(out, info)
+	}
+	return map[string]any{
+		"sessions": out, "count": len(out),
+		"max": limits.MaxPerScope, "max_sessions": limits.MaxPerScope,
+		"max_global": limits.MaxGlobal, "idle_ttl_minutes": int(limits.IdleTTL.Minutes()),
+	}
+}
+
+// WriteSessionList writes the session enumeration. Shared by GET /api/session
+// (the historical singular path) and GET /api/sessions (the discoverable plural
+// collection path added for #360).
+func WriteSessionList(w http.ResponseWriter, sm *vision.SessionManager) {
+	writeJSON(w, 200, sessionListPayload(sm))
 }
 
 func resolveFocusaScope(scope *vision.FocusaScope, workpointID, continuityID, projectRoot, evidenceRef string) *vision.FocusaScope {

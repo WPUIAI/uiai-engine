@@ -551,6 +551,12 @@ func (e *Engine) mountRoutes() {
 		routes.MountSessionRoutes(r, e.cfg, e.sessions, e.identities, e.captcha)
 		routes.MountSessionPresentationRoute(r, e.presenter)
 	})
+	// #360: conventional plural enumeration alias. The singular /api/session
+	// already lists sessions; this is the discoverable REST collection path that
+	// operators and agents expect (GET /api/sessions).
+	r.Get("/api/sessions", func(w http.ResponseWriter, req *http.Request) {
+		routes.WriteSessionList(w, e.sessions)
+	})
 	// #143: attach to an operator-owned, already-running browser over CDP.
 	// Strictly allow-list driven; disabled unless configured.
 	r.Route("/api/attach", func(r chi.Router) {
