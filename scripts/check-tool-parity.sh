@@ -105,7 +105,7 @@ unexpected_restricted_pi=sorted(name for name in excluded if pi_candidates(name)
 unexpected_restricted_mcp=sorted(excluded & route_cases)
 missing_boundary_tools=sorted(excluded-mcp_names)
 required_cli=['status','health','errors','tools','packet compose','markdown <url>','research packet','session open','session read','session diagnostics','session auth resolve','session auth cancel','session close','smoke agent','smoke browser','smoke packet']
-required_cli.extend(['session webmcp status','session webmcp discover','session webmcp invoke'])
+required_cli.extend(['session webmcp status','session webmcp discover','session webmcp invoke','session webmcp verify'])
 missing_cli=[cmd for cmd in required_cli if cmd not in cli_src]
 required_docs=['PUBLIC_API_PARITY_MATRIX.md','scripts/uiai research packet','scripts/uiai markdown','uiai_source_to_markdown','source_to_markdown','uiai_focusa_packet_compose','uiai_browser_diagnostics','smoke-mcp-tool-routes.sh','smoke-pi-extension-registration.sh']
 doc_blob='\n'.join([readme,parity,quickstart])
@@ -113,7 +113,7 @@ missing_docs=[needle for needle in required_docs if needle not in doc_blob]
 required_pi_phrases=['/uiai research <query>','/uiai proof <url>','/uiai diagnose <session_id>','runGuidedPacketWorkflow']
 missing_pi_phrases=[needle for needle in required_pi_phrases if needle not in pi_src]
 problems=[]
-for operation in ('status', 'discover', 'invoke'):
+for operation in ('status', 'discover', 'invoke', 'verify'):
     name='browser_webmcp_'+operation
     if name not in agent_mcp_names: problems.append('missing native WebMCP broker tool: '+name)
 if missing_pi: problems.append('missing Pi mirrors: '+', '.join(missing_pi))

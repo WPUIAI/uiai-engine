@@ -139,7 +139,7 @@ document.modelContext.registerTool({name:"show",description:"Write the message",
 	cfg := &config.Config{Storage: config.StorageConfig{DataDir: t.TempDir()}}
 	router := chi.NewRouter()
 	router.Use(auth.New(cfg).Middleware)
-	router.Route("/api/session", func(r chi.Router) { MountSessionRoutes(r, cfg, sm) })
+	router.Route("/api/session", func(r chi.Router) { MountSessionRoutes(r, cfg, sm, nil) })
 	// Use two separately authenticated principals, not actor_ref labels.
 	t.Setenv("UIAI_LOCAL_API_TOKENS", "fixture-one,fixture-two")
 	post := func(path, raw, caller, origin string, want int) map[string]any {
@@ -202,4 +202,33 @@ document.modelContext.registerTool({name:"show",description:"Write the message",
 		t.Fatal("challenge must suppress page tool data")
 	}
 	post(root+"status", "{}", "fixture-two", "", 404)
+}
+
+// #342: verify accepts an empty body (verify-all) or a query (verify a named
+// tool), and rejects invocation-shaped data the way status/discover do.
+func TestWebMCPHTTPVerifyQuery(t *testing.T) {
+	for _, query := range []string{"", "save_form", strings.Repeat("界", 128)} {
+		raw := fmt.Sprintf(`{"query":%q}`, query)
+		if body, code := decodeWebMCPRequest(strings.NewReader(raw), "verify"); code != "" || body.Query != query {
+			t.Fatal("lost valid verify query")
+		}
+	}
+	if _, code := decodeWebMCPRequest(strings.NewReader("{}"), "verify"); code != "" {
+		t.Fatal("verify-all (empty body) rejected")
+	}
+	if _, code := decodeWebMCPRequest(strings.NewReader(`{"confirmed":true}`), "verify"); code == "" {
+		t.Fatal("verify accepted invocation data")
+	}
+	if _, code := decodeWebMCPRequest(strings.NewReader(`{"query":"x"}`), "status"); code == "" {
+		t.Fatal("status accepted query")
+	}
+	for i, raw := range []string{
+		`{"query":null}`, `{"query":1}`, `{"query":[]}`, `{"Query":"x"}`,
+		`{"query":"a","query":"b"}`, `{"query":"a\nb"}`,
+		fmt.Sprintf(`{"query":%q}`, strings.Repeat("界", 129)),
+	} {
+		if _, code := decodeWebMCPRequest(strings.NewReader(raw), "verify"); code == "" {
+			t.Errorf("invalid verify query %d allowed", i)
+		}
+	}
 }

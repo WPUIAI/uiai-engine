@@ -45,7 +45,9 @@ type strikeCountingPool struct {
 }
 
 func (sp *strikeCountingPool) GetPage() (*rod.Page, error) { return nil, fmt.Errorf("unused") }
-func (sp *strikeCountingPool) ReleasePage(*rod.Page)       {}
+
+func (sp *strikeCountingPool) GetPageSession() (*rod.Page, error) { return sp.GetPage() }
+func (sp *strikeCountingPool) ReleasePage(*rod.Page)              {}
 func (sp *strikeCountingPool) ValidateNavigationURL(string) error {
 	return nil
 }

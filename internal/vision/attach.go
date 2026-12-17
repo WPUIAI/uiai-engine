@@ -111,6 +111,11 @@ func (a *AttachPool) GetPage() (*rod.Page, error) {
 	return page, nil
 }
 
+// GetPageSession aliases GetPage for AttachPool (#352): an attached operator
+// browser has no bounded pool-slot watchdog, so there is no session/operation
+// lease distinction to make.
+func (a *AttachPool) GetPageSession() (*rod.Page, error) { return a.GetPage() }
+
 // ReleasePage closes the attached tab only — never the owner's browser.
 func (a *AttachPool) ReleasePage(page *rod.Page) {
 	if page == nil {

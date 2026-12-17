@@ -86,6 +86,15 @@ func BuildChromiumLauncher(profile ResolvedProfile) (*launcher.Launcher, error) 
 	}
 
 	l := launcher.New().Headless(boolValue(profile.Headless, true))
+	// Identity timezone (#346 90d): export TZ to the browser process so
+	// Date/Intl agree with the profile's geography. Env replaces the whole
+	// environment, so the host environment is carried along. Invalid zones are
+	// ignored (the host timezone applies).
+	if tz := strings.TrimSpace(profile.Identity.Timezone); tz != "" {
+		if _, err := time.LoadLocation(tz); err == nil {
+			l = l.Env(append(os.Environ(), "TZ="+tz)...)
+		}
+	}
 	if boolValue(profile.Launch.DisableGPU, true) {
 		l = l.Set("disable-gpu")
 	}

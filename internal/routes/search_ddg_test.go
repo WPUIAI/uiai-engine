@@ -202,6 +202,69 @@ func TestDDGHTTPChallengeAndLocalSpacingRecovery(t *testing.T) {
 		t.Fatal("challenge automatically retried")
 	}
 }
+func TestDDGChallengeErrorNamesBrowserFallback(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(202)
+		_, _ = w.Write([]byte(`<form id="challenge-form">verify</form>`))
+	}))
+	defer server.Close()
+	cfg := &config.Config{Search: config.SearchConfig{DefaultProvider: "ddg", Providers: map[string]config.SearchProviderConfig{"ddg": {APIURL: server.URL}}}}
+	router := setupRouter(cfg, NewSearchRuntime())
+	out := httptest.NewRecorder()
+	router.ServeHTTP(out, httptest.NewRequest("GET", "/api/search/?q=ddg-fallback-hint&provider=ddg", nil))
+	if out.Code != 502 {
+		t.Fatalf("expected 502 challenge, got %d", out.Code)
+	}
+	var data map[string]any
+	if err := json.Unmarshal(out.Body.Bytes(), &data); err != nil {
+		t.Fatal(err)
+	}
+	// #353: the error must state the design truth, not imply a disabled toggle.
+	msg, _ := data["message"].(string)
+	if !strings.Contains(msg, "pure HTTP scraper by design") || !strings.Contains(msg, "no retry or bypass toggle") {
+		t.Fatalf("challenge message does not state the design truth: %q", msg)
+	}
+	setup, _ := data["setup"].(map[string]any)
+	if setup == nil {
+		t.Fatal("challenge error lost setup guidance")
+	}
+	fb, _ := setup["browser_fallback"].(string)
+	if !strings.Contains(fb, "html.duckduckgo.com/html/") || !strings.Contains(fb, "browser session") {
+		t.Fatalf("browser_fallback recipe missing or wrong: %q", fb)
+	}
+	if hint, _ := data["suggested_next_action"].(string); !strings.Contains(hint, "Browser fallback:") {
+		t.Fatalf("suggested_next_action lost the browser fallback: %q", hint)
+	}
+}
+func TestDDGReadyStatusAdvertisesBrowserFallback(t *testing.T) {
+	// #356: a keyless public scraper is challenge-prone by design, so its ready
+	// provider status and agent card must advertise the browser fallback before
+	// the first challenge, not only after one.
+	cfg := &config.Config{Search: config.SearchConfig{Providers: map[string]config.SearchProviderConfig{"brave": {Disabled: true}, "exa": {Disabled: true}, "tavily": {Disabled: true}}}}
+	inv := buildSearchProviderInventory(cfg, NewSearchRuntime())
+	var ddg map[string]any
+	for _, p := range inv.providers {
+		if p["id"] == "ddg" {
+			ddg = p
+		}
+	}
+	if ddg == nil {
+		t.Fatal("ddg missing from inventory")
+	}
+	if ddg["status"] != "ready" {
+		t.Fatalf("expected a ready DDG, got %v", ddg["status"])
+	}
+	setup, _ := ddg["setup"].(searchProviderSetup)
+	if setup.BrowserFallback == "" || !strings.Contains(setup.BrowserFallback, "html.duckduckgo.com") {
+		t.Fatalf("ready challenge-prone DDG must advertise a browser fallback: %q", setup.BrowserFallback)
+	}
+	guide := searchSetupGuide(inv, true)
+	steps, _ := guide["provider_setup"].(map[string]any)
+	ddgStep, _ := steps["ddg"].(searchProviderSetup)
+	if ddgStep.BrowserFallback == "" {
+		t.Fatal("agent card must advertise the DDG browser fallback (#356)")
+	}
+}
 func TestDDGTransportAndEndpointBoundaries(t *testing.T) {
 	for _, raw := range []string{"http://outside.test/html/", "https://user:SYNTHETIC_SECRET@html.duckduckgo.com/html/", "https://html.duckduckgo.com/html/?q=SYNTHETIC_SECRET", "https://outside.test/html/", "https://html.duckduckgo.com/html/#private"} {
 		cfg := &config.Config{Search: config.SearchConfig{Providers: map[string]config.SearchProviderConfig{"ddg": {APIURL: raw}}}}
@@ -267,10 +330,52 @@ func TestDDGChallengeIsNeverCached(t *testing.T) {
 	if _, _, err := executeSearchProvider(req, cfg, "ddg", query, 1, time.Hour); err == nil {
 		t.Fatal("challenge became successful cache candidate")
 	}
-	now = now.Add(16 * time.Second)
+	// Advance past both the DDG pacing interval and the challenge negative-cache
+	// backoff so this call must reach the provider again (#356).
+	now = now.Add(searchChallengeBackoff + 2*time.Second)
 	results, cached, err := executeSearchProvider(req, cfg, "ddg", query, 1, time.Hour)
 	if err != nil || cached || len(results) != 1 || calls != 2 {
 		t.Fatal("challenge poisoned results cache")
+	}
+}
+func TestDDGChallengeNegativeCacheBackoff(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(202)
+		_, _ = w.Write([]byte(`<form id="challenge-form"></form>`))
+	}))
+	defer server.Close()
+	cfg := &config.Config{Search: config.SearchConfig{Providers: map[string]config.SearchProviderConfig{"ddg": {APIURL: server.URL}}}}
+	now := time.Now()
+	state := newSearchBreakers(func() time.Time { return now })
+	req := ddgManagedRequest(state)
+	query := "negative-cache-ddg-" + server.URL
+	if _, _, err := executeSearchProvider(req, cfg, "ddg", query, 1, time.Hour); err == nil {
+		t.Fatal("expected a challenge")
+	}
+	if calls != 1 {
+		t.Fatalf("expected 1 provider call, got %d", calls)
+	}
+	// Re-run inside the backoff: answered from the negative cache with no
+	// provider round-trip and no pacing slot burned (#356).
+	now = now.Add(5 * time.Second)
+	_, _, err := executeSearchProvider(req, cfg, "ddg", query, 1, time.Hour)
+	var use *upstreamSearchError
+	if !errors.As(err, &use) || use.setupReason != "provider_challenge" {
+		t.Fatalf("expected cached challenge inside backoff, got %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("negative cache should prevent the provider re-run, calls=%d", calls)
+	}
+	// After the backoff expires the provider is consulted again.
+	now = now.Add(searchChallengeBackoff + time.Second)
+	_, _, err = executeSearchProvider(req, cfg, "ddg", query, 1, time.Hour)
+	if !errors.As(err, &use) || use.setupReason != "provider_challenge" {
+		t.Fatalf("expected a fresh challenge after backoff, got %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected provider re-run after backoff, calls=%d", calls)
 	}
 }
 func TestDDGApprovedFallbackAndPinnedRouting(t *testing.T) {

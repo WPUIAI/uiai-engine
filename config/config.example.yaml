@@ -1,0 +1,387 @@
+# UIAI Engine — example configuration
+# Author: bear (simerson-ai-01) — 2026-12-15, 4:55 PM PST
+#
+# This is the repo-shipped default config (issue #350). scripts/install-uiai.sh
+# seeds it to /etc/uiai-engine/config.yaml on first install and never clobbers
+# an existing config. First-run defaults here match documented behavior,
+# including the stealth/timezone defaults from #346/#347 and the
+# offline-first startup behavior from #348.
+#
+# Conventions:
+#   * Secrets are never committed as literals. Use ${ENV_VAR} references,
+#     api_key_file paths owned by the service user, or rbw:ITEM references.
+#   * Paths below use the standard system layout the installer creates:
+#     /usr/local/bin/uiai-engine, /etc/uiai-engine/, /var/lib/uiai-engine/,
+#     /var/log/uiai/. Adjust to your distribution if needed.
+
+server:
+  port: 7456
+  host: "127.0.0.1"
+  disable_vision: false
+  vision_pool_size: 2
+  read_timeout: 60s
+  write_timeout: 360s  # captcha proxy solves need 3-5 min
+  # Optional static local credential (#315). When set, requests carrying
+  # exactly this value via X-API-Key or Authorization: Bearer authenticate as
+  # the local-server-key identity without the out-of-band license/key path.
+  # Prefer injecting the value from a secret store into this field rather
+  # than committing a literal credential to the repository.
+  # api_key: ""
+
+wordpress:
+  url: "https://wpuiai.com"
+  rest_namespace: "wpuiai-ai-cloud/v1"
+  webhook_secret: "${WEBHOOK_SECRET}"
+  cache_ttl: 0  # 5 minutes
+  # offline_first (#348): treat the WordPress authority as dark. No ai-settings
+  # fetch and no license/key validation round-trips — the engine boots even if
+  # the authority is unreachable and serves AI from env credentials. Cached
+  # identities are served past TTL; uncached license/API-key callers get a
+  # clear skip error; loopback callers are unaffected. Boot never blocks on the
+  # authority even when this is false (bounded 3s background bootstrap).
+  # Set true for self-hosted / no-egress deployments:
+  # offline_first: false
+
+ai:
+  # default_model and default_provider are read from WP admin settings
+  # at runtime via /wp-json/wpuiai-ai-cloud/v1/ai-settings.
+  # Do NOT set them here. When the authority is unreachable or offline_first
+  # is set, credentials fall back to the conventional environment variables
+  # (ANTHROPIC_API_KEY, OPENAI_API_KEY, ...).
+  providers:
+    anthropic:
+      api_url: "https://api.anthropic.com/v1/messages"
+      api_version: "2023-06-01"
+    openai:
+      api_url: "https://api.openai.com/v1"
+    openrouter:
+      api_url: "https://openrouter.ai/api/v1"
+      site_url: "https://wpuiai.com"
+      site_name: "WPUIAI AI Cloud"
+    fireworks:
+      api_url: "https://api.fireworks.ai/inference/v1"
+    kimi:
+      api_url: "https://api.kimi.com/coding/v1/messages"
+    minimax:
+      api_url: "https://api.minimax.io/v1"
+
+vision:
+  # Preserve the server-friendly default; false requires a working display.
+  headless: true
+  # Managed native WebMCP (no polyfills); set false to opt out at launch.
+  webmcp: true
+  # Optional native window size and UI locale for operator-controlled layout tests.
+  # window_size: "1920,1080"
+  # locale: "en-US"
+  # IANA timezone (#346/#347): exported as TZ to browser processes so
+  # Date/Intl agree with the deployment's geography, and used as the stealth
+  # locale/TZ coherence baseline. Leave unset to inherit the process TZ.
+  # timezone: "America/Los_Angeles"
+  pool_size: 2
+  max_pool: 2
+  idle_timeout: 300s
+  screenshot_quality: 65
+  share_dir: "/var/lib/uiai-engine/shares"
+  allow_private_urls: false
+  # Shared egress proxy pool (#339): identities bind to labeled endpoints;
+  # empty = direct egress (historic behavior).
+  # proxy_pool:
+  #   endpoints:
+  #     - server: "socks5://proxy-a.example:1080"
+  #       label: "residential-a"
+  #       region: "us-west"        # feeds the #341 geo-coherence validator
+  #     - server: "http://proxy-b.example:3128"
+  #       label: "residential-b"
+  #       region: "eu-central"
+  #   rotation: "round_robin"      # round_robin (default) | least_used | sticky
+  #   # #341 guardrail: when non-empty, rotation applies only to targets whose
+  #   # origin prefix-matches an entry. Empty = allow-all.
+  #   authorized_targets:
+  #     - "https://example.com"
+  #   # "warn" (default) surfaces locale/TZ-vs-proxy-geo mismatches; "block"
+  #   # refuses an incoherent identity+proxy pair.
+  #   coherence_mode: "warn"
+  #   # #340: default rotation scope for identities without an explicit binding:
+  #   # "" (none/direct) | per_session | per_identity | per_request
+  #   rotation_scope: "per_session"
+  # Private contexts (#333): bounded provider-auth capacity in isolated CDP
+  # browser contexts, separate from the page pool. 0 disables; TTL bounds a
+  # reservation when the caller sets no explicit expiry.
+  # private_context_slots: 2
+  # private_context_ttl: 30m
+
+# Shared browser profile system used by the Go-core profile launcher and Cockpit.
+browser:
+  default_profile: "detect"
+  profiles:
+    detect:
+      label: "Detect / Diagnostic"
+      mode: "detect"
+      engine: "system_chromium"
+      headless: true
+      launch:
+        no_sandbox: true
+        disable_gpu: true
+        disable_extensions: true
+        disable_web_security: false
+        ignore_cert_errors: false
+        block_trackers: false
+      identity:
+        locale: "en-US"
+        languages: ["en-US", "en"]
+        viewport:
+          width: 1280
+          height: 800
+          device_scale_factor: 1
+      network:
+        route: "direct"
+      storage:
+        cookie_mode: "ephemeral"
+        cache_mode: "ephemeral"
+        local_storage_mode: "ephemeral"
+      challenge:
+        policy: "detect"
+        max_attempts: 1
+        operator_escalation: true
+      behavior:
+        timing_profile: "deterministic"
+        pointer_profile: "direct"
+        scrolling_profile: "direct"
+        navigation_profile: "deterministic"
+      observability:
+        diagnostics_level: "developer"
+        fingerprint_capture: true
+        challenge_capture: true
+        network_capture: true
+
+    no_detect:
+      extends: "detect"
+      label: "No Detect"
+      mode: "no_detect"
+      identity:
+        patch_webdriver: true
+        patch_chrome_object: true
+        patch_plugins: true
+        patch_languages: true
+        disable_automation_controlled: true
+        # Retain the runtime browser UA unless a coherent UA catalog is configured.
+        random_user_agent: false
+      network:
+        route: "local_ip_pool"
+        route_ref: "captcha-default"
+        dns_mode: "proxy"
+        webrtc_mode: "proxy_only"
+        geo_consistency: true
+        sticky: true
+      storage:
+        isolation_key: "no-detect-default"
+        cookie_mode: "profile"
+        cache_mode: "profile"
+        local_storage_mode: "profile"
+      challenge:
+        policy: "solve_and_retry"
+        max_attempts: 3
+        route_rotation: true
+        operator_escalation: true
+        text_solver: "auto"
+        image_grid_solver: "auto"
+        audio_solver: "whisper"
+      behavior:
+        timing_profile: "humanized"
+        pointer_profile: "humanized"
+        scrolling_profile: "humanized"
+        navigation_profile: "humanized"
+
+    operator:
+      extends: "detect"
+      label: "Operator"
+      mode: "operator"
+      headless: false
+      launch:
+        persistent_context: true
+        user_data_dir: "${UIAI_OPERATOR_PROFILE_DIR}"
+      network:
+        route: "operator_route"
+        route_ref: "operator-default"
+        geo_consistency: true
+        sticky: true
+      storage:
+        isolation_key: "operator-default"
+        cookie_mode: "persistent"
+        cache_mode: "persistent"
+        local_storage_mode: "persistent"
+        credential_profile_ref: "operator-default"
+        exclusive_lock: true
+      challenge:
+        policy: "assist"
+        max_attempts: 1
+        operator_escalation: true
+      observability:
+        diagnostics_level: "standard"
+        challenge_capture: true
+
+    research:
+      extends: "no_detect"
+      label: "Research / Eval"
+      mode: "research"
+      storage:
+        isolation_key: "research-ephemeral"
+        cookie_mode: "ephemeral"
+        cache_mode: "ephemeral"
+        local_storage_mode: "ephemeral"
+      observability:
+        diagnostics_level: "full"
+        fingerprint_capture: true
+        challenge_capture: true
+        network_capture: true
+        evidence_grade: true
+
+  domain_rules: []
+  # Example:
+  # - pattern: "*.example.com"
+  #   profile: "no_detect"
+  #   challenge_policy: "solve_and_retry"
+  #   priority: 100
+
+media:
+  # Directory with device-frame templates for media rendering.
+  # script_dir: "/usr/local/share/uiai-engine/devices"
+  job_timeout: 300
+
+credits:
+  costs:
+    screenshot: 0.5
+    critique: 2.0
+    ui_reverse: 3.0
+    copilot: 1.0
+    coach_visual: 0.5
+    workflow_step: 1.0
+    style_enhance: 2.0
+    layout_compare: 2.0
+    section_detect: 1.0
+    device_mockup: 2.0
+    animated_gif: 3.0
+    product_video: 5.0
+
+rate_limits:
+  tiers:
+    free:       { per_hour: 10,   per_day: 100 }
+    starter:    { per_hour: 100,  per_day: 1000 }
+    pro:        { per_hour: 500,  per_day: 5000 }
+    agency:     { per_hour: 2000, per_day: 20000 }
+    enterprise: { per_hour: 5000, per_day: 50000 }
+
+captcha:
+  enabled: true
+  default_provider: "openrouter"
+  default_model: "google/gemini-2.0-flash-001"
+  text:
+    max_attempts: 5
+    retry_delay: "1s"
+    prompt_template: "blind_assistant"
+    fallback_chain: ["vlm", "tesseract"]
+  recaptcha:
+    strategy: "full_grid"
+    max_rounds: 3
+    max_attempts: 2
+    action_delay_min_ms: 200
+    action_delay_max_ms: 800
+    verify_delay_min_ms: 500
+    verify_delay_max_ms: 1000
+    audio_fallback: true
+    whisper_url: "http://localhost:8115"
+  proxy:
+    enabled: true
+    strategy: "weighted"           # "weighted" | "least_conn" | "round_robin" | "random"
+    max_concurrent_per_ip: 2       # max simultaneous solves per IP
+    cooldown_minutes: 60           # auto-cooldown flagged IPs
+    max_retries: 2                 # auto-retry on different IP before returning failure
+    health_file: "/var/log/uiai/ip-pool-health.json"
+    health_probe_url: "https://www.google.com/recaptcha/api.js"  # periodic reachability check
+    health_probe_seconds: 300      # probe every 5 min
+    # Local IPs bound to this host (leave empty unless the host owns them):
+    local_ips: []
+    # External proxies (if local IPs get flagged):
+    # proxies:
+    #   - "socks5://user:pass@host:port"
+  stealth:
+    patch_webdriver: true
+    random_user_agent: true
+    # #351: stealth is ON by default for agent browsers (coherent UA, seeded
+    # canvas/hardware noise, WebRTC private-candidate filtering, host TZ).
+    # Opt out for deterministic mode (raw headless fingerprint — testing,
+    # screenshot diffing, debugging):
+    # apply_to_sessions: false
+    # Optional stealth IANA timezone; defaults to vision.timezone, then the
+    # process TZ. Keep these consistent or sites see mismatched TZ/locale:
+    # timezone: "America/Los_Angeles"
+  stats:
+    enabled: true
+    log_file: "/var/log/uiai/captcha-stats.jsonl"
+
+# Browser session policy (#303): zero/absent keeps defaults
+# (idle lifetime 10 minutes, 4 sessions per scope, 16 global).
+# session:
+#   idle_ttl_minutes: 30
+#   max_per_scope: 4
+#   max_global: 16
+
+storage:
+  data_dir: "/var/lib/uiai-engine/data"
+  usage_file: "usage.json"
+
+# Project-scoped Evidence PWA registry. Provider observations remain
+# focusa_binding_pending until exact Focusa/artifact revisions reconcile.
+evidence_registry:
+  # Immutable artifacts are authoritative; the SQLite registry is rebuilt from these manifests.
+  artifact_store_enabled: false
+  artifact_store_root: ""
+  max_artifact_bytes: 10737418240
+  max_artifact_count: 100000
+  max_asset_bytes: 536870912
+  provider_sync_enabled: false
+  focusa_url: "http://127.0.0.1:8787"
+  # Optional root-provisioned credential file; token values are never accepted in YAML or logs.
+  focusa_token_file: ""
+  br_path: "/usr/local/bin/br"
+  project_ids: []
+  # Only these exact project refs may be exposed through the sanitized public read API.
+  public_project_refs: []
+  allowed_root_prefixes: []
+  max_projects: 100
+  max_items: 100000
+  reconcile_interval: 5s
+
+logging:
+  level: "info"
+  file: "/var/log/uiai/engine.log"
+
+cors:
+  origins:
+    - "https://wpuiai.com"
+    - "https://ai.wpuiai.com"
+  methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
+  headers: ["Content-Type", "X-API-Key", "X-License-Key", "X-Webhook-Secret", "X-Extension-Token", "Authorization"]
+
+search:
+  # Search providers are configuration, not code. Adding a provider needs config
+  # only; no bespoke code path or vendor-specific environment variable required.
+  default_provider: "brave"
+  providers:
+    brave:
+      api_url: "https://api.search.brave.com/res/v1/web/search"
+      # Credentials are never written as literal secrets in this file. Supply one
+      # of these instead, in precedence order:
+      #   api_key_file  - path to a 0600 credential file owned by the service user
+      #   api_key       - a load-time reference such as rbw:ITEM, rbw:ITEM:field,
+      #                   or ENV_VAR_NAME (written in dollar-brace form; never a
+      #                   literal token). WARNING: the loader expands references
+      #                   across the whole file INCLUDING comments, so never write
+      #                   a literal reference expression inside a comment.
+      #   api_key_env   - name of an environment variable the operator chooses
+      # When this block is absent the provider's conventional environment variable
+      # is still honoured, so existing deployments keep working unchanged.
+      api_key_file: ""
+      api_key: ""
+      api_key_env: ""
+      disabled: false

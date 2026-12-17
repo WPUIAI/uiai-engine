@@ -38,7 +38,7 @@ func TestFillSecretNeverSurfacesInTextualChannels(t *testing.T) {
 	manager := vision.NewSessionManager(pool)
 	defer manager.CloseAll()
 	router := chi.NewRouter()
-	MountSessionRoutes(router, &config.Config{}, manager)
+	MountSessionRoutes(router, &config.Config{}, manager, nil)
 
 	session, _, err := manager.Open(site.URL, 640, 480)
 	if err != nil {

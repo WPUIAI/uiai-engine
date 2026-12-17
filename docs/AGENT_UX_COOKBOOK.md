@@ -183,6 +183,16 @@ One-command CLI:
 scripts/uiai research packet --url https://example.com --goal "Proof packet" --out /tmp/uiai-research-packet.json
 ```
 
+`research packet` requires `UIAI_EVIDENCE_SCOPE_JSON` — a Focusa evidence scope as a JSON object.
+The minimal valid value is `{}`, which produces an ad-hoc *unsealed* packet (content is served but
+is not bound as formal evidence). A *sealed* evidence packet needs all seven refs — `project_ref`,
+`workstream_ref`, `workset_ref`, `callgraph_ref`, `workpoint_ref`, `work_item_ref`, `continuity_ref` —
+plus a matching `work_items` entry, and is served over an HTTPS endpoint. With `--query`, search uses
+the engine's default provider and falls back across the other ready providers (`web_search` before
+`encyclopedia_search`); `--provider <id>` pins one provider. The `--out` report carries
+`providers_tried` (each provider attempted and why it failed). Run `uiai research packet --help`
+for the full option set.
+
 Manual CLI composer:
 
 ```bash

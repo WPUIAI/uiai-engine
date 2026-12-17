@@ -218,6 +218,11 @@ type WordPressConfig struct {
 	RESTNamespace string `yaml:"rest_namespace"`
 	WebhookSecret string `yaml:"webhook_secret"`
 	CacheTTL      int    `yaml:"cache_ttl"`
+	// OfflineFirst (#348) skips all WP-authority round-trips (ai-settings and
+	// the license/key validation the auth layer performs) and uses local/env
+	// credentials instead. For self-hosted deployments with no egress to
+	// wpuiai.com. Loopback is implicitly offline-first.
+	OfflineFirst bool `yaml:"offline_first"`
 }
 
 type AIConfig struct {
@@ -231,6 +236,11 @@ type AIProviderConfig struct {
 	APIVersion string `yaml:"api_version,omitempty"`
 	SiteURL    string `yaml:"site_url,omitempty"`
 	SiteName   string `yaml:"site_name,omitempty"`
+	// Local marks an OpenAI-compatible endpoint that runs without an API key
+	// (llama.cpp, vLLM, Ollama, etc.). When true, an empty credential is
+	// accepted and no Authorization header is sent. Loopback endpoints get
+	// the same treatment automatically even without this flag.
+	Local bool `yaml:"local,omitempty"`
 }
 
 type TwoFactorConfig struct {
@@ -254,10 +264,13 @@ type TwoFactorProfile struct {
 }
 
 type VisionConfig struct {
-	WebMCP            *bool         `yaml:"webmcp,omitempty"`
-	Headless          *bool         `yaml:"headless,omitempty"`
-	WindowSize        string        `yaml:"window_size,omitempty"`
-	Locale            string        `yaml:"locale,omitempty"`
+	WebMCP     *bool  `yaml:"webmcp,omitempty"`
+	Headless   *bool  `yaml:"headless,omitempty"`
+	WindowSize string `yaml:"window_size,omitempty"`
+	Locale     string `yaml:"locale,omitempty"`
+	// Timezone is an optional IANA zone exported as TZ to browser processes
+	// so Date/Intl agree with the deployment's geography (#346 90d).
+	Timezone          string        `yaml:"timezone,omitempty"`
 	PoolSize          int           `yaml:"pool_size"`
 	MaxPool           int           `yaml:"max_pool"`
 	Browsers          int           `yaml:"browsers"`
@@ -266,6 +279,43 @@ type VisionConfig struct {
 	ScreenshotQuality int           `yaml:"screenshot_quality"`
 	ShareDir          string        `yaml:"share_dir"`
 	AllowPrivateURLs  bool          `yaml:"allow_private_urls"` // disable SSRF private-IP blocking (for local dev/staging)
+	// ProxyPool (#339): shared egress proxy pool consumed by per-identity
+	// proxy bindings. Empty = direct egress (historic behavior).
+	ProxyPool ProxyPoolConfig `yaml:"proxy_pool,omitempty"`
+	// PrivateContextSlots (#333): bounded provider-auth capacity in isolated
+	// contexts, separate from the vision pool's page slots. 0 disables private
+	// contexts; a negative value is treated as 0.
+	PrivateContextSlots int `yaml:"private_context_slots,omitempty"`
+	// PrivateContextTTL bounds a private-context reservation when the caller
+	// does not set an explicit expiry.
+	PrivateContextTTL time.Duration `yaml:"private_context_ttl,omitempty"`
+}
+
+// ProxyPoolConfig configures the shared egress proxy pool (#339).
+type ProxyPoolConfig struct {
+	// Endpoints are the proxy egresses (socks5://host:port or
+	// http://host:port). Labels give identities a stable binding name;
+	// regions feed the #341 locale/TZ-vs-proxy-geo coherence validator.
+	Endpoints []ProxyEndpointConfig `yaml:"endpoints"`
+	// Rotation: round_robin (default), least_used, or sticky.
+	Rotation string `yaml:"rotation,omitempty"`
+	// AuthorizedTargets is the #341 guardrail allowlist: when non-empty,
+	// proxy rotation applies only to session targets whose origin prefix-
+	// matches an entry. Empty = allow-all.
+	AuthorizedTargets []string `yaml:"authorized_targets,omitempty"`
+	// CoherenceMode: "warn" (default) surfaces locale/TZ-vs-proxy-geo
+	// mismatches; "block" refuses an incoherent identity+proxy pair.
+	CoherenceMode string `yaml:"coherence_mode,omitempty"`
+	// RotationScope (#340): default scope for identities without an explicit
+	// binding — "" (none/direct), "per_session", "per_identity", "per_request".
+	RotationScope string `yaml:"rotation_scope,omitempty"`
+}
+
+// ProxyEndpointConfig is one pooled proxy egress.
+type ProxyEndpointConfig struct {
+	Server string `yaml:"server"`
+	Label  string `yaml:"label,omitempty"`
+	Region string `yaml:"region,omitempty"`
 }
 
 type CreditsConfig struct {

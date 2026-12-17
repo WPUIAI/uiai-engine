@@ -20,6 +20,19 @@ type Solver struct {
 	Config CaptchaConfig
 	Stats  *StatsTracker
 	pool   *IPPool // IP rotation pool for proxied solves
+	// Sessions is the engine session store (#335): proxied solve pages are
+	// registered under its governance when attached.
+	Sessions *vision.SessionManager
+}
+
+// SetSessionManager attaches the engine session store so proxied solve pages
+// enter the registry (lease + reconciler + telemetry) instead of running
+// ungoverned (#335). Safe to call with nil.
+func (s *Solver) SetSessionManager(sm *vision.SessionManager) {
+	if s == nil {
+		return
+	}
+	s.Sessions = sm
 }
 
 // NewSolver creates a Solver with the given config.

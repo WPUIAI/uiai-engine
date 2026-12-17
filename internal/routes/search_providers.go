@@ -185,17 +185,28 @@ func buildSearchProviderInventory(cfg *config.Config, breakers *SearchRuntime) s
 		if status == "ready" {
 			ready = append(ready, id)
 		}
+		setup := buildSearchProviderSetup(id, degradedReason, retryDelay)
+		// #356: a keyless public scraper (DDG) is challenge-prone by design — it
+		// cannot vouch for its identity with a credential, so advertise the browser
+		// fallback up front instead of only after the first challenge. Credentialed
+		// providers and self-hosted endpoints are not challenge-prone.
+		if setup.BrowserFallback == "" && slices.Contains(meta.capabilities, "keyless_public") {
+			setup.BrowserFallback = browserFallbackRecipe(id)
+		}
 		quota := breakers.quotaProjection(id)
+		telemetry := breakers.providerTelemetry(id)
 		providers = append(providers, map[string]any{
 			"id":                id,
 			"name":              meta.name,
 			"configured":        configured,
 			"status":            status,
 			"degraded_reason":   degradedReason,
-			"setup":             buildSearchProviderSetup(id, degradedReason, retryDelay),
+			"setup":             setup,
 			"cache_ttl_seconds": int(searchCacheTTL() / time.Second),
 			"capabilities":      meta.capabilities,
 			"circuit":           circuit,
+			"challenge_count":   telemetry.ChallengeCount,
+			"escalation_count":  telemetry.EscalationCount,
 		})
 		if quota.Status != "unknown" {
 			providers[len(providers)-1]["quota"] = quota

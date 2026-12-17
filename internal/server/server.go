@@ -24,10 +24,13 @@ import (
 	"github.com/WPUIAI/uiai-engine/internal/epwadelivery"
 	"github.com/WPUIAI/uiai-engine/internal/evidenceartifact"
 	"github.com/WPUIAI/uiai-engine/internal/evidenceregistry"
+	"github.com/WPUIAI/uiai-engine/internal/identity"
 	"github.com/WPUIAI/uiai-engine/internal/intelligence"
 	"github.com/WPUIAI/uiai-engine/internal/license"
 	"github.com/WPUIAI/uiai-engine/internal/media"
 	"github.com/WPUIAI/uiai-engine/internal/observability"
+	"github.com/WPUIAI/uiai-engine/internal/privatectx"
+	"github.com/WPUIAI/uiai-engine/internal/proxypool"
 	"github.com/WPUIAI/uiai-engine/internal/ratelimit"
 	"github.com/WPUIAI/uiai-engine/internal/routes"
 	"github.com/WPUIAI/uiai-engine/internal/storage"
@@ -54,6 +57,8 @@ type Engine struct {
 	presenter         desktop.DesktopPresenter
 	mediaJobs         *media.JobStore
 	captcha           *captchaPkg.Solver
+	identities        *identity.Store       // #338 first-class browser identities
+	privateCtx        *privatectx.Admission // #333 provider-auth capacity in isolated contexts
 	evidenceArtifacts *evidenceartifact.Store
 	evidenceRegistry  *evidenceregistry.Manager
 	evidenceSync      *evidenceregistry.ContinuousSync
@@ -138,6 +143,13 @@ func New(cfg *config.Config) *Engine {
 	if v, ok := cfg.Captcha.Stealth["apply_to_sessions"].(bool); ok {
 		captchaCfg.Stealth.ApplyToSessions = v
 	}
+	if v, ok := cfg.Captcha.Stealth["timezone"].(string); ok {
+		if tz := strings.TrimSpace(v); tz != "" {
+			if _, err := time.LoadLocation(tz); err == nil {
+				captchaCfg.Stealth.Timezone = tz
+			}
+		}
+	}
 	if v, ok := cfg.Captcha.Stealth["user_agents"].([]any); ok {
 		captchaCfg.Stealth.UserAgents = nil
 		for _, ua := range v {
@@ -146,8 +158,10 @@ func New(cfg *config.Config) *Engine {
 			}
 		}
 	}
-	// Pool-session stealth — explicit opt-in via captcha.stealth.apply_to_sessions.
-	poolStealth := vision.StealthFromYAML(cfg.Captcha.Stealth)
+	// Pool-session stealth — #351: stealth is ON by default for agent browsers.
+	// apply_to_sessions defaults to true; opt out with apply_to_sessions: false
+	// for deterministic mode (raw fingerprint).
+	poolStealth := vision.StealthFromYAML(vision.StealthWithShippedDefaults(cfg.Captcha.Stealth))
 	captchaSolver := captchaPkg.NewSolver(aiProvider, captchaCfg)
 
 	// Vision pool (Rod/Chromium) — optional, degrades gracefully.
@@ -172,6 +186,7 @@ func New(cfg *config.Config) *Engine {
 			WebMCP:           cfg.Vision.WebMCP,
 			WindowSize:       cfg.Vision.WindowSize,
 			Locale:           cfg.Vision.Locale,
+			Timezone:         cfg.Vision.Timezone,
 			Stealth:          poolStealth,
 		}
 		if browsers == 1 {
@@ -263,7 +278,26 @@ func New(cfg *config.Config) *Engine {
 		})
 		// Spec 76 pillar 3 — self-healing lifecycle: periodic registry↔CDP
 		// diff closes orphan targets and reaps dead sessions (#45).
-		sessionMgr.StartReconciler(30 * time.Second)
+		// #335: captcha proxied solve pages enter the same store governance
+		// (lease + caps + reconciler visibility) instead of running detached.
+		captchaSolver.SetSessionManager(sessionMgr)
+
+		// #339: shared egress proxy pool for per-identity proxy bindings.
+		// Absent config = direct egress (historic behavior).
+		if len(cfg.Vision.ProxyPool.Endpoints) > 0 {
+			eps := make([]proxypool.Endpoint, 0, len(cfg.Vision.ProxyPool.Endpoints))
+			for _, e := range cfg.Vision.ProxyPool.Endpoints {
+				eps = append(eps, proxypool.Endpoint{Server: e.Server, Label: e.Label, Region: e.Region})
+			}
+			pp, perr := proxypool.NewWithPolicy(eps, cfg.Vision.ProxyPool.Rotation, cfg.Vision.ProxyPool.AuthorizedTargets, cfg.Vision.ProxyPool.CoherenceMode)
+			if perr != nil {
+				log.Printf("[proxy] egress pool disabled: %v", perr)
+			} else {
+				pp.SetDefaultScope(cfg.Vision.ProxyPool.RotationScope)
+				sessionMgr.SetProxyPool(pp)
+				log.Printf("[proxy] egress pool ready: %d endpoint(s), rotation=%s, scope=%s, guardrail=%d target(s), coherence=%s", len(eps), pp.Rotation(), pp.DefaultScope(), len(cfg.Vision.ProxyPool.AuthorizedTargets), pp.CoherenceMode())
+			}
+		}
 	}
 
 	presenter := desktop.NewPresenter(func(sessionID string) bool {
@@ -286,6 +320,25 @@ func New(cfg *config.Config) *Engine {
 		}
 	}
 
+	// #338: first-class identity store — durable, exportable fingerprint/
+	// locale/timezone/proxy bundles sessions present via POST /api/session.
+	identityStore, identityErr := identity.NewStore(filepath.Join(cfg.Storage.DataDir, "identities"))
+	if identityErr != nil {
+		log.Printf("[identity] store unavailable: %v (identity routes disabled)", identityErr)
+	}
+
+	// #333: provider-auth capacity in isolated contexts, separate from page
+	// slots. 0 (or negative) disables private contexts; shared/public profiles
+	// fail closed for provider credentials.
+	privateSlots := cfg.Vision.PrivateContextSlots
+	if privateSlots < 0 {
+		privateSlots = 0
+	}
+	privateAdm := privatectx.NewAdmission(privateSlots, cfg.Vision.PrivateContextTTL)
+	if privateSlots > 0 {
+		log.Printf("[private] provider-auth context slots: %d (ttl=%s)", privateSlots, cfg.Vision.PrivateContextTTL)
+	}
+
 	e := &Engine{
 		cfg:               cfg,
 		router:            r,
@@ -299,6 +352,8 @@ func New(cfg *config.Config) *Engine {
 		presenter:         presenter,
 		mediaJobs:         mediaJobs,
 		captcha:           captchaSolver,
+		identities:        identityStore,
+		privateCtx:        privateAdm,
 		evidenceArtifacts: evidenceArtifacts,
 		evidenceRegistry:  evidenceRegistry,
 		evidenceSync:      evidenceSync,
@@ -319,6 +374,12 @@ func (e *Engine) mountRoutes() {
 
 	// Health (no auth)
 	visionEnabled := !e.cfg.Server.DisableVision
+	// #357: wire the search→browser escalation glue so a challenged HTTP search
+	// provider can be re-run in a managed browser session. Gated on vision so a
+	// vision-disabled engine keeps today's hard-challenge behavior.
+	if visionEnabled {
+		searchRuntime.SetBrowserEscalator(routes.NewBrowserEscalator(e.vision, e.cfg))
+	}
 	r.Route("/api/health", func(r chi.Router) {
 		routes.MountHealth(r, e.cfg, e.ai)
 		routes.MountBrowserHealth(r, e.vision, visionEnabled, e.sessions, e.cfg, searchRuntime)
@@ -477,12 +538,30 @@ func (e *Engine) mountRoutes() {
 		routes.MountBudgetRoutes(r)
 	})
 	routes.MountFocusaEvents(r) // C-010-02
+	// #338: first-class identity CRUD + export/import.
+	r.Route("/api/identities", func(r chi.Router) {
+		routes.MountIdentityRoutes(r, e.identities)
+	})
+	// #339/#341: egress proxy pool health + endpoints.
+	r.Route("/api/proxy-pool", func(r chi.Router) {
+		routes.MountProxyPoolRoutes(r, e.sessions)
+	})
+	// #333: provider-auth private-context capacity (separate from page slots).
+	r.Route("/api/private-contexts", func(r chi.Router) {
+		routes.MountPrivateContextRoutes(r, e.privateCtx)
+	})
 
 	r.Route("/api/session", func(r chi.Router) {
 		r.Use(routes.CostMiddleware)                 // C-010-05 innermost-instrumented
 		r.Use(routes.WithDeadline(45 * time.Second)) // C-010-04
-		routes.MountSessionRoutes(r, e.cfg, e.sessions, e.captcha)
+		routes.MountSessionRoutes(r, e.cfg, e.sessions, e.identities, e.captcha)
 		routes.MountSessionPresentationRoute(r, e.presenter)
+	})
+	// #360: conventional plural enumeration alias. The singular /api/session
+	// already lists sessions; this is the discoverable REST collection path that
+	// operators and agents expect (GET /api/sessions).
+	r.Get("/api/sessions", func(w http.ResponseWriter, req *http.Request) {
+		routes.WriteSessionList(w, e.sessions)
 	})
 	// #143: attach to an operator-owned, already-running browser over CDP.
 	// Strictly allow-list driven; disabled unless configured.

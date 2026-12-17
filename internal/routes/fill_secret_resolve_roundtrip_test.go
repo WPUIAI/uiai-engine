@@ -46,7 +46,7 @@ func TestFillSecretResolvesCredentialFormBrowser(t *testing.T) {
 	}
 
 	router := chi.NewRouter()
-	MountSessionRoutes(router, &config.Config{}, manager)
+	MountSessionRoutes(router, &config.Config{}, manager, nil)
 
 	filled := httptest.NewRecorder()
 	router.ServeHTTP(filled, httptest.NewRequest("POST", "/"+session.ID+"/fill_secret",
@@ -96,7 +96,7 @@ func TestBrowserIdleExpiryAfterAuthResume(t *testing.T) {
 		t.Fatalf("fixture challenge missing: %v", err)
 	}
 	router := chi.NewRouter()
-	MountSessionRoutes(router, &config.Config{}, manager)
+	MountSessionRoutes(router, &config.Config{}, manager, nil)
 	path := "/" + sess.ID
 	payload, err := json.Marshal(map[string]string{"resume_token": challenge.ResumeToken})
 	if err != nil {

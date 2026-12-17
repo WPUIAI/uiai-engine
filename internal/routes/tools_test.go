@@ -24,14 +24,14 @@ func TestRankedToolSearchPrefersExactNameOverDescription(t *testing.T) {
 
 func TestWebMCPBrokerToolsExposeBoundedAgentContract(t *testing.T) {
 	matches := rankedToolSearch(openAITools(), "webmcp")
-	if len(matches) != 3 {
-		t.Fatalf("expected exactly three WebMCP broker tools, got %d", len(matches))
+	if len(matches) != 4 {
+		t.Fatalf("expected exactly four WebMCP broker tools, got %d", len(matches))
 	}
 	for _, source := range []struct {
 		tools  []map[string]any
 		schema string
 	}{{matches, "parameters"}, {mcpTools()["tools"].([]map[string]any), "inputSchema"}} {
-		for _, op := range []string{"status", "discover", "invoke"} {
+		for _, op := range []string{"status", "discover", "invoke", "verify"} {
 			name := "browser_webmcp_" + op
 			var found int
 			for _, tool := range source.tools {
@@ -43,7 +43,7 @@ func TestWebMCPBrokerToolsExposeBoundedAgentContract(t *testing.T) {
 				props := schema["properties"].(map[string]any)
 				required := []string{"session_id"}
 				optional := 1 // focusa_scope
-				if op == "discover" {
+				if op == "discover" || op == "verify" {
 					optional++
 					query := props["query"].(map[string]any)
 					if query["type"] != "string" || query["maxLength"] != 128 || query["pattern"] == nil {

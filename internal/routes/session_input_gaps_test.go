@@ -52,7 +52,7 @@ document.getElementById('board').addEventListener('click', function(e) {
 	router := chi.NewRouter()
 	cfg := &config.Config{}
 	isolateEvidencePublicationStorage(t, cfg)
-	router.Route("/api/session", func(r chi.Router) { MountSessionRoutes(r, cfg, manager) })
+	router.Route("/api/session", func(r chi.Router) { MountSessionRoutes(r, cfg, manager, nil) })
 
 	// 1. Empty fill text clears the field (no 400, value becomes empty).
 	response := httptest.NewRecorder()

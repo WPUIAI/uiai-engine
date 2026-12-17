@@ -87,6 +87,18 @@ test("WebMCP broker routes only structured inputs and never replays an invocatio
   const malformed = await call("invoke", { ...invoke, tool_ref: "malformed" });
   assert.equal(malformed.result.isError, true);
   assert.equal(seen.length, 6);
+  // verify mirrors discover: whole-registry and filtered read-backs both dispatch
+  // to POST /webmcp/verify; unexpected fields and bad queries are rejected.
+  for (const body of [{}, { query: "search" }]) {
+    const response = await call("verify", body);
+    assert.deepEqual(seen.at(-1), ["POST", "/api/session/owned/webmcp/verify", body, "owned-project"]);
+    assert.equal(JSON.parse(response.result.content[0].text).untrusted, true);
+  }
+  assert.equal(seen.length, 8);
+  for (const bad of [{ query: 5 }, { query: "q".repeat(129) }, { confirmed: true }, { origin: "https://x.test" }]) {
+    assert.ok((await call("verify", bad)).error);
+  }
+  assert.equal(seen.length, 8);
 });
 
 test("MCP evidence-producing operations forward complete Focusa scope", async (t) => {

@@ -27,12 +27,17 @@ func MountBrowserHealth(r chi.Router, pool vision.PoolSource, visionEnabled bool
 		case <-done:
 			writeJSON(w, status, payload)
 		case <-time.After(900 * time.Millisecond):
+			degradedSessions := 0
+			if sessions != nil {
+				degradedSessions = sessions.CountAll()
+			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"status":              "degraded",
 				"degraded_reason":     "health_deadline_exceeded",
 				"deadline_ms":         900,
 				"schema":              "uiai.browser_health.degraded.v1",
 				"generated_at":        time.Now().UTC().Format(time.RFC3339),
+				"session_count":       degradedSessions,
 				"recommended_actions": []string{"retry_once", "check /api/session", "inspect worker logs"},
 			})
 		}
@@ -333,28 +338,42 @@ func browserHealthPayload(pool vision.PoolSource, visionEnabled bool, sessions *
 	currentCapacity := currentBrowserCapacity(activePages, availablePages, maxPages, intFromAny(queue["depth"]))
 	historicalPressure := historicalBrowserPressure(queue, failCount)
 	return map[string]any{
-		"status":              status,
-		"service":             "uiai-browser",
-		"generated_at":        time.Now().UTC().Format(time.RFC3339),
-		"browser_alive":       stats["browser_alive"],
-		"browser_state":       stats["browser_state"],
-		"browser_pid":         stats["browser_pid"],
-		"max_pages":           stats["max_pages"],
-		"created_pages":       stats["created_pages"],
-		"available_pages":     stats["available_pages"],
-		"active_pages":        stats["active_pages"],
-		"screenshot_count":    stats["screenshot_count"],
-		"fail_count":          stats["fail_count"],
-		"queue":               stats["queue"],
-		"multi_pool":          stats["multi_pool"],
-		"browser_count":       stats["browser_count"],
-		"alive_browsers":      stats["alive_browsers"],
-		"pools":               stats["pools"],
+		"status":           status,
+		"service":          "uiai-browser",
+		"generated_at":     time.Now().UTC().Format(time.RFC3339),
+		"browser_alive":    stats["browser_alive"],
+		"browser_state":    stats["browser_state"],
+		"browser_pid":      stats["browser_pid"],
+		"max_pages":        stats["max_pages"],
+		"created_pages":    stats["created_pages"],
+		"available_pages":  stats["available_pages"],
+		"active_pages":     stats["active_pages"],
+		"screenshot_count": stats["screenshot_count"],
+		"fail_count":       stats["fail_count"],
+		"queue":            stats["queue"],
+		// #352: lease-watchdog observability so operators can see whether a hung
+		// operation is being reclaimed instead of silently pinning pool slots.
+		"lease_watchdog": map[string]any{
+			"task_max_age_ms":           stats["task_max_age_ms"],
+			"oldest_operation_lease_ms": stats["oldest_operation_lease_ms"],
+			"session_pages":             stats["session_pages"],
+			"watchdog_reclaims":         stats["watchdog_reclaims"],
+		},
+		"multi_pool":     stats["multi_pool"],
+		"browser_count":  stats["browser_count"],
+		"alive_browsers": stats["alive_browsers"],
+		"pools":          stats["pools"],
+		// #349: effective user-agent source + derived list so operators can see
+		// whether the pool UA is pinned, derived from the live browser, or default.
+		"user_agent":          stats["user_agent"],
 		"current_capacity":    currentCapacity,
 		"historical_pressure": historicalPressure,
 		"diagnostics_enabled": true,
 		"eval_async_enabled":  true,
 		"agent_pressure":      agentPressureSummary(stats, reconcilerSnapshot(sessions), cfg, states...),
+		// #360: live session count so a degraded/503 report shows how many
+		// sessions are alive (leak / pool-exhaustion diagnosis, ties into #352).
+		"session_count": stats["session_count"],
 		// #80: fleet attribution — active sessions grouped by actor.
 		"sessions_by_actor": stats["sessions_by_actor"],
 		// #303: operator-set session policy is reported so capacity planning

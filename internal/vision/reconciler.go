@@ -121,23 +121,20 @@ func (r *Reconciler) Snapshot() map[string]any {
 
 // ReconcileOnce performs one diff-and-heal pass.
 func (r *Reconciler) ReconcileOnce() {
-	if r.sm == nil || r.sm.pool == nil {
+	if r.sm == nil {
 		return
 	}
-	ts, ok := r.sm.pool.(TargetSource)
-	if !ok {
-		return // pool cannot enumerate targets (e.g. tests with fakes)
+	// #335: diff EVERY registered target source (vision pool + externally
+	// attached browsers such as captcha proxied ones) so leak detection has
+	// zero blind spots.
+	sources := r.sm.targetSources()
+	if len(sources) == 0 {
+		return
 	}
 	// Admission and release span both Chrome and the registry. Defer this
 	// pass rather than classify a page in either transition as abandoned.
 	if !r.sm.targetTransitions.TryLock() {
 		return
-	}
-	targets := ts.PageTargets()
-
-	live := make(map[string]bool, len(targets))
-	for _, t := range targets {
-		live[t.ID] = true
 	}
 
 	// Session target-ID set (skip sessions whose lookup failed this pass).
@@ -149,16 +146,22 @@ func (r *Reconciler) ReconcileOnce() {
 		}
 	}
 
-	// Orphan targets: real pages owned by nobody. Blank URLs belong to the
-	// warm/idle pool channel and are intentionally spared.
-	orphans := DiffOrphans(targets, sessionTargets)
+	live := make(map[string]bool)
 	closed := 0
-	for _, o := range orphans {
-		if err := ts.CloseTarget(o.ID); err != nil {
-			log.Printf("[reconciler] close orphan %s (%s) failed: %v", o.ID, redactURL(o.URL), sanitizeDiagnosticText(err.Error()))
-			continue
+	for _, ts := range sources {
+		targets := ts.PageTargets()
+		for _, t := range targets {
+			live[t.ID] = true
 		}
-		closed++
+		// Orphan targets: real pages owned by nobody. Blank URLs belong to the
+		// warm/idle pool channel and are intentionally spared.
+		for _, o := range DiffOrphans(targets, sessionTargets) {
+			if err := ts.CloseTarget(o.ID); err != nil {
+				log.Printf("[reconciler] close orphan %s (%s) failed: %v", o.ID, redactURL(o.URL), sanitizeDiagnosticText(err.Error()))
+				continue
+			}
+			closed++
+		}
 	}
 	atomic.AddUint64(&r.leakedTotal, uint64(closed))
 	r.sm.targetTransitions.Unlock()
@@ -180,6 +183,9 @@ func (r *Reconciler) ReconcileOnce() {
 		}
 	}
 
+	// #335: reapedTotal was declared and surfaced but never incremented —
+	// the lifetime counter for dead-session reaping always read 0.
+	atomic.AddUint64(&r.reapedTotal, uint64(reaped))
 	now := time.Now()
 	r.lastRun.Store(now)
 	atomic.StoreInt64(&r.lastOrphans, int64(closed))

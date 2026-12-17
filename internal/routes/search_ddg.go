@@ -27,14 +27,16 @@ func searchDDG(ctx context.Context, cfg *config.Config, query string, limit int)
 		return nil, fmt.Errorf("invalid DuckDuckGo search request")
 	}
 	req.Header.Set("Accept", "text/html")
-	req.Header.Set("User-Agent", "uiai-engine/agent-search (+https://github.com/WPUIAI/uiai-engine)")
+	// No explicit User-Agent: the searchtransport Chrome persona (#358) injects
+	// a coherent UA + Sec-CH-UA + Accept-Language. An honest agent UA here would
+	// re-introduce the UA-vs-TLS-handshake inconsistency the persona removes.
 	body, status, err := searchBody(req)
 	if err != nil {
 		return nil, err
 	}
 	results, challenge, err := parseDDGResults(body, normalizeSearchLimit(limit))
 	if status == http.StatusAccepted || challenge {
-		return nil, &upstreamSearchError{status: status, message: "DuckDuckGo requested verification; automated retries and challenge bypass are disabled", setupReason: "provider_challenge"}
+		return nil, &upstreamSearchError{status: status, message: "DuckDuckGo challenged this HTTP request. The DDG provider is a pure HTTP scraper by design: it never opens a browser or solves challenges, so there is no retry or bypass toggle to enable. See setup.browser_fallback for a working browser recipe, or use a credentialed provider.", setupReason: "provider_challenge"}
 	}
 	if err != nil {
 		return nil, err

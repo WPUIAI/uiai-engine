@@ -40,7 +40,7 @@ func TestBrowserStoppedIdleSweepDoesNotRearm(t *testing.T) {
 	}
 	time.Sleep(3 * ttl)
 	router := chi.NewRouter()
-	MountSessionRoutes(router, &config.Config{}, sm)
+	MountSessionRoutes(router, &config.Config{}, sm, nil)
 	for _, id := range []string{first.ID, second.ID} {
 		path := "/" + id + "/"
 		for _, method := range []string{http.MethodGet, http.MethodDelete} {
@@ -76,7 +76,7 @@ func TestBrowserIdleSweep100Cycles(t *testing.T) {
 	defer sm.StopReconciler()
 	baseline := sm.ReconcileSnapshot()["pages_leaked_total"]
 	router := chi.NewRouter()
-	MountSessionRoutes(router, &config.Config{}, sm)
+	MountSessionRoutes(router, &config.Config{}, sm, nil)
 	ts := httptest.NewServer(router)
 	defer ts.Close()
 	for i := 0; i < 100; i++ {

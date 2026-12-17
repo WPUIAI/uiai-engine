@@ -44,7 +44,7 @@ func TestFillHTTPTimeoutIsObservableAndSessionClosable(t *testing.T) {
 	router := chi.NewRouter()
 	cfg := &config.Config{}
 	isolateEvidencePublicationStorage(t, cfg)
-	router.Route("/api/session", func(r chi.Router) { MountSessionRoutes(r, cfg, manager) })
+	router.Route("/api/session", func(r chi.Router) { MountSessionRoutes(r, cfg, manager, nil) })
 	start := time.Now()
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, httptest.NewRequest("POST", "/api/session/"+session.ID+"/fill", strings.NewReader(`{"selector":"#slow","text":"SYNTHETIC_FILL_CANARY"}`)))

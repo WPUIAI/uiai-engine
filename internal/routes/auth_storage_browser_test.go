@@ -32,7 +32,7 @@ func TestAuthLoadInvalidStorageHTTPBrowser(t *testing.T) {
 	}
 	defer manager.Close(sess.ID)
 	router := chi.NewRouter()
-	router.Route("/api/session", func(r chi.Router) { MountSessionRoutes(r, &config.Config{}, manager) })
+	router.Route("/api/session", func(r chi.Router) { MountSessionRoutes(r, &config.Config{}, manager, nil) })
 	for _, field := range []string{"localStorage", "sessionStorage"} {
 		request := httptest.NewRequest(http.MethodPost, "/api/session/"+sess.ID+"/auth/load", strings.NewReader(`{"`+field+`":{"key":42}}`))
 		response := httptest.NewRecorder()

@@ -45,7 +45,7 @@ func TestAuthChallengeResolveRoundTripBrowser(t *testing.T) {
 	}
 
 	router := chi.NewRouter()
-	MountSessionRoutes(router, &config.Config{}, manager)
+	MountSessionRoutes(router, &config.Config{}, manager, nil)
 
 	// While pending: ordinary ops return the typed pending envelope.
 	pending := httptest.NewRecorder()

@@ -13,8 +13,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/WPUIAI/uiai-engine/internal/events"
 	"github.com/WPUIAI/uiai-engine/internal/evidencepwa"
 	"github.com/WPUIAI/uiai-engine/internal/focusapacket"
+	"github.com/WPUIAI/uiai-engine/internal/identity"
+	"github.com/WPUIAI/uiai-engine/internal/proxypool"
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/input"
 	"github.com/go-rod/rod/lib/proto"
@@ -119,7 +122,16 @@ type Session struct {
 	SnapshotCount int          `json:"snapshot_count"`
 	Scope         ScopeRef     `json:"scope"`
 	FocusaScope   *FocusaScope `json:"focusa_scope,omitempty"`
+	// Lease is set for externally-registered pages (#335): the attribution
+	// (actor/owner/origin/purpose/expiry) under which the page entered the
+	// store. Nil for pool-opened sessions.
+	Lease *ExternalLease `json:"lease,omitempty"`
+	// Identity is the first-class browser identity this session presents
+	// (#338): UA/locale/timezone/hardware/proxy bindings. Nil = engine
+	// defaults.
+	Identity *identity.Identity `json:"identity,omitempty"`
 
+	external          bool // #335: registered via RegisterExternalPage; close destroys the page
 	page              *rod.Page
 	pool              PoolSource
 	idleTTL           time.Duration
@@ -130,9 +142,12 @@ type Session struct {
 	boundSecrets      *boundSecrets            // #81 injected values never surfaced verbatim
 	diagnostics       *diagnosticsRecorder
 	diagnosticsCancel func()
-	authChallenge     *AuthChallenge
-	pacer             *sessionPacer
-	screencast        *screencastHub
+	// intercept is the #330 per-session network toolkit (route rules, guard,
+	// journal/replay, prober). Nil until EnableInterception is first called.
+	intercept     *interceptController
+	authChallenge *AuthChallenge
+	pacer         *sessionPacer
+	screencast    *screencastHub
 	// #301 popups/tabs: targets this session's pages opened, tracked so the
 	// agent can list, switch, and close them without ever attaching to a
 	// foreign session's targets.
@@ -147,9 +162,19 @@ type Session struct {
 // SessionManager manages persistent browser sessions.
 // Spec 104: authority-bearing singleton eliminated — sessions are indexed by (scope, id) and MaxSessions is enforced per-scope with a global cap.
 type SessionManager struct {
-	mu                sync.RWMutex
-	sessions          map[string]*Session // id → Session (Scope inside)
-	pool              PoolSource
+	mu       sync.RWMutex
+	sessions map[string]*Session // id → Session (Scope inside)
+	pool     PoolSource
+	// extraSources are additional browser target sources (e.g. captcha
+	// proxied browsers, #335) the reconciler diffs alongside the pool.
+	extraSources []TargetSource
+	// #339: shared egress proxy pool for per-identity proxy bindings, plus
+	// the cached per-endpoint browser-context sources built on it.
+	proxies        *proxypool.Pool
+	proxiedSources map[string]*proxiedSource // endpoint server → source
+	// #340: last egress endpoint assigned per identity, for typed rotation
+	// envelope change detection (guarded by mu).
+	identityEgress    map[string]proxypool.Endpoint
 	reconciler        *Reconciler
 	idleSweepRunning  bool                     // guarded by mu
 	idleSweepStop     chan struct{}            // guarded by mu
@@ -227,7 +252,12 @@ func NewSessionManagerWithPools(pool PoolSource) *SessionManager {
 }
 
 // WrapPage creates a Session from a raw rod.Page, without a pool or manager.
-// Used by the captcha solver's proxy module to wrap ephemeral browser pages.
+//
+// Deprecated (#335): this is the ungoverned path — the session exists outside
+// the store's lease, reconciler, and telemetry. Production code should use
+// SessionManager.RegisterExternalPage, which wraps the same way and registers
+// the lease. WrapPage remains for tests and for callers that deliberately
+// want a detached session.
 func WrapPage(page *rod.Page, url string, width, height int) *Session {
 	now := time.Now()
 	title := safePageTitle(page)
@@ -291,6 +321,215 @@ func (s *Session) WorkstreamKey() string {
 // New code should use OpenScoped with an explicit ScopeRef per Spec 104 §6.1.
 func (sm *SessionManager) Open(url string, width, height int) (*Session, *SnapResult, error) {
 	return sm.OpenScoped(url, width, height, DefaultHostScope())
+}
+
+// OpenWithIdentity opens a session presenting a first-class identity (#338):
+// after the standard open sequence, the identity's UA/client hints, locale,
+// timezone, and hardware spec are applied to the page (see ApplyIdentity).
+// The initial navigation already completed under engine defaults; every
+// subsequent navigation and the live document both present the identity.
+func (sm *SessionManager) OpenWithIdentity(url string, width, height int, scope ScopeRef, id *identity.Identity) (*Session, *SnapResult, error) {
+	if id == nil {
+		return sm.OpenScoped(url, width, height, scope)
+	}
+	// #339/#340: egress selection. A proxy binding is a manual pin; otherwise
+	// the rotation scope (identity field, else pool default) picks an endpoint
+	// via the pool. Without a pool the session uses the native pool (direct).
+	var source PoolSource = sm.pool
+	var ep proxypool.Endpoint
+	rotationPolicy := "direct"
+	if strings.TrimSpace(id.ProxyBinding) != "" && sm.proxies == nil {
+		return nil, nil, fmt.Errorf("identity %q binds proxy %q but no proxy pool is configured", id.ID, strings.TrimSpace(id.ProxyBinding))
+	}
+	if sm.proxies != nil {
+		// #341 guardrail: rotation applies only to authorized targets. An
+		// unauthorized target egresses directly (no proxy) and is audited.
+		if !sm.proxies.TargetAuthorized(url) {
+			events.Emit("proxy.rotation_denied",
+				map[string]any{"identity": id.ID},
+				[]string{"session", "proxy"},
+				map[string]any{"identity": id.ID, "binding": strings.TrimSpace(id.ProxyBinding), "url": url, "reason": "target origin not in authorized_targets"})
+			log.Printf("[session] proxy skipped for %s (not an authorized target)", focusapacket.SanitizeURL(url))
+		} else {
+			resolved, policy, ok, rerr := sm.resolveEgress(id, url)
+			if rerr != nil {
+				return nil, nil, rerr
+			}
+			rotationPolicy = policy
+			if ok {
+				// #341 coherence: locale/TZ vs proxy egress geo.
+				if warns := proxypool.CheckCoherence(id.Locale, id.Timezone, resolved.Region); len(warns) > 0 {
+					if sm.proxies.CoherenceMode() == "block" {
+						return nil, nil, fmt.Errorf("identity %q is incoherent with proxy %s: %s", id.ID, resolved.Server, warns[0].Message)
+					}
+					msgs := make([]string, 0, len(warns))
+					for _, w := range warns {
+						msgs = append(msgs, w.Message)
+						log.Printf("[session] coherence warning (%s): %s", id.ID, w.Message)
+					}
+					events.Emit("proxy.coherence_warning",
+						map[string]any{"identity": id.ID, "proxy": resolved.Server},
+						[]string{"session", "proxy"},
+						map[string]any{"identity": id.ID, "proxy": resolved.Server, "region": resolved.Region, "warnings": msgs})
+				}
+				ep = resolved
+				src, err := sm.proxiedSourceFor(ep)
+				if err != nil {
+					return nil, nil, err
+				}
+				source = src
+			}
+		}
+	}
+	sess, snap, err := sm.openOnceWithSource(source, url, width, height, scope)
+	if err != nil {
+		if ep.Server != "" {
+			sm.proxies.MarkResult(ep.Server, false, 0)
+		}
+		return nil, nil, err
+	}
+	if err := ApplyIdentity(sess.page, id, sm.baseStealth()); err != nil {
+		sm.Close(sess.ID)
+		return nil, nil, fmt.Errorf("apply identity %q: %w", id.ID, err)
+	}
+	// Persisted cookies/storage (#338): non-fatal — a missing jar must not
+	// brick the session, the fingerprint still applies.
+	if err := LoadIdentityState(sess, id); err != nil {
+		log.Printf("[session] %s identity state: %v", sess.ID, err)
+	}
+	sess.Identity = id
+	if ep.Server != "" {
+		sm.proxies.MarkResult(ep.Server, true, 0)
+		// #340 typed rotation envelope: the agent is told the session's egress
+		// (and whether the identity's endpoint flipped), so a mid-session IP
+		// change can trigger re-auth without lost ops (cursor-resumable stream).
+		sm.mu.Lock()
+		if sm.identityEgress == nil {
+			sm.identityEgress = map[string]proxypool.Endpoint{}
+		}
+		prev, hadPrev := sm.identityEgress[id.ID]
+		rotated := hadPrev && prev.Server != ep.Server
+		sm.identityEgress[id.ID] = ep
+		sm.mu.Unlock()
+		prevServer := ""
+		if hadPrev {
+			prevServer = prev.Server
+		}
+		events.Emit("proxy.rotated",
+			map[string]any{"session": sess.ID, "identity": id.ID},
+			[]string{"session", "proxy"},
+			map[string]any{
+				"session_id":      sess.ID,
+				"identity":        id.ID,
+				"server":          ep.Server,
+				"label":           ep.Label,
+				"region":          ep.Region,
+				"policy":          rotationPolicy,
+				"rotated":         rotated,
+				"previous_server": prevServer,
+			})
+		log.Printf("[session] %s presenting identity %s (seed=%d preset=%s proxy=%s policy=%s rotated=%v)", sess.ID, id.ID, id.Seed, id.FingerprintPreset, ep.Server, rotationPolicy, rotated)
+	} else {
+		log.Printf("[session] %s presenting identity %s (seed=%d preset=%s)", sess.ID, id.ID, id.Seed, id.FingerprintPreset)
+	}
+	return sess, snap, nil
+}
+
+// resolveEgress picks the egress endpoint for an identity under the active
+// rotation scope (#340): a non-empty binding is a manual pin; otherwise the
+// identity's ProxyRotation (else the pool default scope) decides. Returns the
+// endpoint, the effective policy label, whether an endpoint was resolved, and
+// any hard error.
+func (sm *SessionManager) resolveEgress(id *identity.Identity, url string) (proxypool.Endpoint, string, bool, error) {
+	if binding := strings.TrimSpace(id.ProxyBinding); binding != "" {
+		resolved, ok := sm.proxies.Resolve(binding)
+		if !ok {
+			return proxypool.Endpoint{}, "manual", false, fmt.Errorf("identity %q proxy binding %q does not resolve (expected label, server, or proxy URL)", id.ID, binding)
+		}
+		return resolved, "manual", true, nil
+	}
+	scope := strings.TrimSpace(id.ProxyRotation)
+	if scope == "" {
+		scope = sm.proxies.DefaultScope()
+	}
+	if scope == "" {
+		return proxypool.Endpoint{}, "direct", false, nil // no rotation configured
+	}
+	switch scope {
+	case "per_identity":
+		ep, ok := sm.proxies.AssignSticky("identity:" + id.ID)
+		return ep, scope, ok, nil
+	case "per_session", "per_request":
+		// A session binds to one browser context, so per-request rotation
+		// degrades to per-open assignment; both rotate across sessions.
+		ep, err := sm.proxies.Assign("")
+		if err != nil {
+			return proxypool.Endpoint{}, scope, false, err
+		}
+		return ep, scope, true, nil
+	default:
+		return proxypool.Endpoint{}, scope, false, fmt.Errorf("unknown rotation scope %q", scope)
+	}
+}
+
+// SetProxyPool attaches the shared egress proxy pool (#339) consumed by
+// per-identity proxy bindings.
+func (sm *SessionManager) SetProxyPool(pp *proxypool.Pool) {
+	if sm == nil {
+		return
+	}
+	sm.mu.Lock()
+	sm.proxies = pp
+	sm.mu.Unlock()
+}
+
+// ProxyPool reports the attached pool (nil when unconfigured).
+func (sm *SessionManager) ProxyPool() *proxypool.Pool {
+	if sm == nil {
+		return nil
+	}
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	return sm.proxies
+}
+
+// proxiedSourceFor returns the cached browser-context source for an endpoint,
+// creating it once per server. Concurrent creators collapse to the first.
+func (sm *SessionManager) proxiedSourceFor(ep proxypool.Endpoint) (*proxiedSource, error) {
+	sm.mu.RLock()
+	if src, ok := sm.proxiedSources[ep.Server]; ok {
+		sm.mu.RUnlock()
+		return src, nil
+	}
+	sm.mu.RUnlock()
+	src, err := newProxiedSource(sm.pool, ep)
+	if err != nil {
+		return nil, err
+	}
+	sm.mu.Lock()
+	if existing, ok := sm.proxiedSources[ep.Server]; ok {
+		sm.mu.Unlock()
+		src.Close() // lost the race: keep the first source
+		return existing, nil
+	}
+	if sm.proxiedSources == nil {
+		sm.proxiedSources = map[string]*proxiedSource{}
+	}
+	sm.proxiedSources[ep.Server] = src
+	sm.mu.Unlock()
+	return src, nil
+}
+
+// baseStealth returns the pool's configured stealth options, when the pool
+// exposes them, so identity application can layer on top instead of replacing.
+func (sm *SessionManager) baseStealth() StealthOptions {
+	if sm == nil || sm.pool == nil {
+		return StealthOptions{}
+	}
+	if ts, ok := sm.pool.(interface{ StealthConfig() StealthOptions }); ok {
+		return ts.StealthConfig()
+	}
+	return StealthOptions{}
 }
 
 // OpenScoped creates a session under an explicit typed scope (Spec 104 §7.2).
@@ -382,15 +621,34 @@ func (sm *SessionManager) openOnceScoped(url string, width, height int, scope Sc
 // page acquisition and release; sessions keep full lifecycle (TTL, caps,
 // diagnostics) regardless of origin.
 func (sm *SessionManager) openOnceWithSource(source PoolSource, url string, width, height int, scope ScopeRef) (*Session, *SnapResult, error) {
+	// Default the viewport like every other open path; without this an identity
+	// session opened without explicit dimensions lands on 0x0 and its screenshot
+	// evidence fails to assemble (zero-width/height).
+	if width <= 0 {
+		width = 1280
+	}
+	if height <= 0 {
+		height = 800
+	}
+	// #335: keep the target-transition window SHORT — admit the target and
+	// register the session under the lock, then navigate OUTSIDE it. The old
+	// shape held the RLock across the whole navigation (up to 18s), so the
+	// reconciler's non-blocking TryLock was starved indefinitely under
+	// continuous load: no diff-and-heal pass could ever complete while opens
+	// were running — exactly when leaks happen.
 	sm.targetTransitions.RLock()
-	defer sm.targetTransitions.RUnlock()
-	page, err := source.GetPage()
+	// #352: a session holds its page for its whole lifetime, so acquire a session
+	// lease the pool's stuck-operation watchdog will never reclaim (it is released
+	// on Close). Operations keep using GetPage and remain watchdog-bounded.
+	page, err := source.GetPageSession()
 	if err != nil {
+		sm.targetTransitions.RUnlock()
 		return nil, nil, fmt.Errorf("failed to get page: %w", err)
 	}
 
 	if err := page.SetViewport(&proto.EmulationSetDeviceMetricsOverride{Width: width, Height: height, DeviceScaleFactor: 1}); err != nil {
 		source.ReleasePage(page)
+		sm.targetTransitions.RUnlock()
 		return nil, nil, fmt.Errorf("viewport failed: %w", err)
 	}
 
@@ -400,19 +658,9 @@ func (sm *SessionManager) openOnceWithSource(source PoolSource, url string, widt
 	sess.initPopupsListener()
 	sess.initDownloads(sm.limits.DownloadsRoot)
 	sess.initWebAuthnObserver()
-
-	if err := page.Timeout(18 * time.Second).Navigate(url); err != nil {
-		if sess.diagnosticsCancel != nil {
-			sess.diagnosticsCancel()
-		}
-		source.ReleasePage(page)
-		return nil, nil, fmt.Errorf("navigation failed: %w", err)
-	}
-
-	settleAfterNavigation(page, url)
-	sess.Title = safePageTitle(page)
-	sess.NavCount = 1
-	sess.idleTTL = sm.limits.IdleTTL
+	// Register BEFORE navigating: the session owns its target from this
+	// point, so the reconciler never sees the pre-navigation target as an
+	// orphan, and the transition lock is released without waiting on I/O.
 	sm.mu.Lock()
 	sm.sessions[sess.ID] = sess
 	if !sm.idleSweepRunning && !sm.idleSweepDisabled {
@@ -422,6 +670,26 @@ func (sm *SessionManager) openOnceWithSource(source PoolSource, url string, widt
 		go sm.sweepIdleSessions(sm.idleSweepStop, sm.idleSweepDone)
 	}
 	sm.mu.Unlock()
+	sm.targetTransitions.RUnlock()
+
+	if err := page.Timeout(18 * time.Second).Navigate(url); err != nil {
+		if sess.diagnosticsCancel != nil {
+			sess.diagnosticsCancel()
+		}
+		sm.Close(sess.ID)
+		return nil, nil, fmt.Errorf("navigation failed: %w", err)
+	}
+
+	settleAfterNavigation(page, url)
+	sess.Title = safePageTitle(page)
+	sess.NavCount = 1
+	// Apply the configured idle TTL only AFTER the open window (navigate +
+	// settle) completes. Setting it at creation exposes the session to its idle
+	// TTL mid-open: the post-navigation settle sleep alone can match a short
+	// IdleTTL, and the sweep would expire the session before its first screenshot
+	// (s.page == nil → "session closed"). Until now idleTimeout() falls back to
+	// SessionTTL, so an actively-opening session is never idle-reaped.
+	sess.idleTTL = sm.limits.IdleTTL
 
 	snap, err := sess.Screenshot("jpeg", 80)
 	if err != nil {
@@ -586,7 +854,11 @@ func (sm *SessionManager) closeSession(id string, idleOnly bool, reason string) 
 		return ErrSessionNotFound
 	}
 	idleTTL := sess.idleTimeout()
-	if idleOnly && (sess.authChallenge != nil || time.Since(sess.LastUsed) < idleTTL) {
+	if idleOnly && sess.leaseExpired(time.Now()) {
+		// #335: external leases with an absolute expiry lapse on schedule,
+		// independent of idle activity.
+		idleOnly = false
+	} else if idleOnly && (sess.authChallenge != nil || time.Since(sess.LastUsed) < idleTTL) {
 		sm.mu.Unlock()
 		return nil
 	}
@@ -599,16 +871,26 @@ func (sm *SessionManager) closeSession(id string, idleOnly bool, reason string) 
 	sm.mu.Unlock()
 	if idleOnly {
 		log.Printf("[session] %s expired after %s idle", id, idleTTL)
+	} else if reason == "idle_timeout" && sess.leaseExpired(time.Now()) {
+		log.Printf("[session] %s external lease expired (%s)", id, sess.Lease.ExpiresAt.UTC().Format(time.RFC3339))
 	}
 	if sess.diagnosticsCancel != nil {
 		sess.diagnosticsCancel()
 		sess.diagnosticsCancel = nil
 	}
+	sess.stopInterceptLocked()
 
 	sess.stopScreencastLocked()
 	sess.clearDownloadsLocked()
 	if sess.page != nil {
-		sm.pool.ReleasePage(sess.page)
+		if sess.external {
+			// #335: externally-registered pages own their browser target —
+			// destroy it outright rather than returning it to a pool it never
+			// came from.
+			_ = sess.page.Close()
+		} else {
+			sm.pool.ReleasePage(sess.page)
+		}
 		sess.page = nil
 	}
 	log.Printf("[session] closed %s (navs=%d, snaps=%d, age=%s)", id, sess.NavCount, sess.SnapCount, time.Since(sess.CreatedAt).Round(time.Second))
@@ -678,6 +960,16 @@ func (s *Session) PageTargetID() string {
 		return ""
 	}
 	return string(s.page.TargetID)
+}
+
+// HoldsPoolSlot reports whether this session currently occupies a live browser
+// page (#360). Pool-opened and externally-registered sessions alike hold a page
+// while alive; this is the "is it occupying a browser slot" signal operators
+// need when diagnosing pool exhaustion (#352) and stale-session leaks.
+func (s *Session) HoldsPoolSlot() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.page != nil
 }
 
 func (s *Session) touch() {
@@ -792,8 +1084,40 @@ func (s *Session) Scroll(deltaX, deltaY int) (*SnapResult, error) {
 			return nil, err
 		}
 	}
-	js := fmt.Sprintf(`() => { window.scrollBy(%d, %d); return JSON.stringify({x: window.scrollX, y: window.scrollY}); }`, deltaX, deltaY)
-	s.page.Eval(js)
+	scrollOnce := func(dx, dy int) {
+		s.page.Eval(fmt.Sprintf(`() => { window.scrollBy(%d, %d); return JSON.stringify({x: window.scrollX, y: window.scrollY}); }`, dx, dy))
+	}
+	if s.pacer != nil && s.pacer.scrollHumanized() {
+		// Eased incremental scrolling (#346 90c): humans do not teleport the
+		// scrollbar. Bigger first steps, smaller later ones, jittered pauses.
+		absDy := deltaY
+		if absDy < 0 {
+			absDy = -absDy
+		}
+		steps := 1
+		if absDy > 200 {
+			steps = 4 + absDy/400
+			if steps > 10 {
+				steps = 10
+			}
+		}
+		remX, remY := deltaX, deltaY
+		for i := 0; i < steps; i++ {
+			left := steps - i
+			shareX, shareY := remX/left, remY/left
+			if i == steps-1 {
+				shareX, shareY = remX, remY
+			}
+			scrollOnce(shareX, shareY)
+			remX -= shareX
+			remY -= shareY
+			if i < steps-1 {
+				time.Sleep(15*time.Millisecond + time.Duration(s.pacer.random.Intn(30))*time.Millisecond)
+			}
+		}
+	} else {
+		scrollOnce(deltaX, deltaY)
+	}
 	time.Sleep(100 * time.Millisecond) // let repaint happen
 
 	data, err := s.page.Screenshot(false, &proto.PageCaptureScreenshot{
@@ -945,6 +1269,20 @@ func (s *Session) ClickContext(caller context.Context, selector string) (*SnapRe
 		if err != nil {
 			return nil, fail("locate", err, false)
 		}
+		// Humanized pacing (#346 90c): approach the target along a jittered
+		// path instead of teleporting the cursor. element.Click still lands on
+		// the true center; the micro-correction reads as a human adjustment.
+		if s.pacer != nil && s.pacer.pointerHumanized() {
+			if pt, perr := element.WaitInteractable(); perr == nil && pt != nil {
+				jx := (s.pacer.random.Float64() - 0.5) * 6
+				jy := (s.pacer.random.Float64() - 0.5) * 6
+				steps := 4 + s.pacer.random.Intn(7)
+				target := proto.Point{X: pt.X + jx, Y: pt.Y + jy}
+				if merr := page.Mouse.MoveLinear(target, steps); merr == nil {
+					_ = waitSessionDelay(ctx, 30*time.Millisecond+time.Duration(s.pacer.random.Intn(60))*time.Millisecond)
+				}
+			}
+		}
 		if err = element.Click(proto.InputMouseButtonLeft, 1); err != nil {
 			return nil, fail("dispatch", err, true)
 		}
@@ -1082,6 +1420,16 @@ func (s *Session) Navigate(url string) (*SnapResult, error) {
 	}
 
 	start := time.Now()
+
+	// Humanized pacing (#346 90c): a considered pause before navigating.
+	if s.pacer != nil && s.pacer.navigationHumanized() {
+		ctx, cancel := context.WithTimeout(s.page.GetContext(), sessionInputTimeout)
+		if err := s.waitPaceDelayLocked(ctx, s.pacer.navigationDelay(), false); err != nil {
+			cancel()
+			return nil, err
+		}
+		cancel()
+	}
 
 	if err := retryNavigate(s.page, url); err != nil {
 		return nil, err

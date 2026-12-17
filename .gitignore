@@ -21,3 +21,4 @@ config.yaml.bak.*
 
 # FPV runtime bearer-token registry
 data/fpv-shares.json
+internal/routes/data/

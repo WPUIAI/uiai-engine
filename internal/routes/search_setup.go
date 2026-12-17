@@ -11,6 +11,7 @@ import (
 type searchProviderSetup struct {
 	NextAction              string   `json:"next_action"`
 	Message                 string   `json:"message"`
+	BrowserFallback         string   `json:"browser_fallback,omitempty"`
 	ConfigurationFields     []string `json:"configuration_fields,omitempty"`
 	ConventionalEnvFallback string   `json:"conventional_env_fallback,omitempty"`
 	EndpointEnvFallback     string   `json:"endpoint_env_fallback,omitempty"`
@@ -22,7 +23,8 @@ func buildSearchProviderSetup(id, reason string, retry int) searchProviderSetup 
 	switch reason {
 	case "provider_challenge":
 		s.NextAction = "respect_provider_challenge"
-		s.Message = "The provider requested verification. Do not solve or bypass its challenge or retry automatically; use only another already approved provider or ask the user for a supported route."
+		s.Message = "The provider's HTTP client was challenged. HTTP search providers are pure scrapers by design: they do not open a browser or solve challenges, and there is no retry or bypass toggle to enable. Retry the query in a browser session, or use another already-approved provider."
+		s.BrowserFallback = browserFallbackRecipe(id)
 	case "local_rate_limit":
 		s.NextAction = "wait_then_retry"
 		s.Message = "Local per-engine DuckDuckGo request spacing is active; no provider request was sent. Respect the delay. Cached reads do not consume a request slot."
@@ -76,6 +78,20 @@ func buildSearchProviderSetup(id, reason string, retry int) searchProviderSetup 
 		s.Message = "Configured and admitted, not proof of external availability or remaining quota. Run only the user's requested search, not an automatic setup probe."
 	}
 	return s
+}
+
+// browserFallbackRecipe names the working bypass an HTTP search provider cannot
+// perform itself: re-running the query in a real browser session. #353: the
+// challenge error previously implied a toggleable bypass that does not exist;
+// this points at the fallback the engine already has. The recipe is a hint, so
+// it references the standard DDG html endpoint rather than a configured value.
+func browserFallbackRecipe(id string) string {
+	switch id {
+	case "ddg":
+		return "Retry the same query in a browser session: POST /api/session with url https://html.duckduckgo.com/html/?q=<query>, then read with mode=full. Real Chrome passes DuckDuckGo's anomaly check that this HTTP scraper cannot."
+	default:
+		return "Retry the query in a browser session (POST /api/session with the query url, then read with mode=full), or use another already-approved credentialed provider (brave/tavily)."
+	}
 }
 
 // searchSetupGuide is the single read-only setup projection shared by provider
@@ -142,6 +158,9 @@ func searchSetupRecoveryHint(setup searchProviderSetup) string {
 	}
 	if setup.EndpointEnvFallback != "" {
 		hint += " Endpoint env fallback: " + setup.EndpointEnvFallback + "."
+	}
+	if setup.BrowserFallback != "" {
+		hint += " Browser fallback: " + setup.BrowserFallback
 	}
 	hint += " Inspect current setup with the agent card or GET /api/search/providers."
 	return hint

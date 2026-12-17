@@ -34,6 +34,13 @@ const (
 // These are ready to navigate immediately, eliminating page creation latency (~50ms each).
 const WarmPageCount = 1
 
+// pageLease records when a pool page was checked out and whether the checkout
+// is a long-lived session (exempt from the #352 stuck-task watchdog).
+type pageLease struct {
+	since   time.Time
+	session bool
+}
+
 type Pool struct {
 	mu sync.Mutex
 	// launchMu serializes browser launches and keeps them OFF p.mu so a
@@ -57,7 +64,23 @@ type Pool struct {
 	keepAlive bool
 	// Stealth anti-detection applied to every pooled page (zero = off).
 	stealth StealthOptions
-	active  int // number of pages currently checked out
+	// #349: live-browser UA derivation. derivedUAs replaces the default UA list
+	// when the operator has not pinned user_agents; browserMajor/userAgentSrc
+	// feed diagnostics. Guarded by p.mu (written on launch/restart only).
+	browserMajor int
+	derivedUAs   []string
+	userAgentSrc userAgentSource
+	active       int // number of pages currently checked out
+	// #352: per-page lease tracking so a hung operation can be reclaimed by the
+	// watchdog instead of pinning a pool slot forever. Session leases are exempt
+	// (the SessionManager owns their lifecycle); operation leases older than
+	// taskMaxAge are closed and their slot released.
+	checkedOut       map[*rod.Page]pageLease // guarded by p.mu
+	taskMaxAge       time.Duration
+	watchdogInterval time.Duration
+	watchdogDone     chan struct{}
+	watchdogStop     sync.Once
+	watchdogReclaims int64 // atomic: total leases reclaimed by the watchdog
 	// Launch settings resolved once per pool from config/env.
 	launchSettings poolLaunchSettings
 	// Screenshot cache: avoids redundant Chrome renders
@@ -83,6 +106,12 @@ const (
 	// Chrome's renderer process leaks memory over time (~1-5MB per page navigation).
 	RecycleAfter = 200
 )
+
+// DefaultTaskMaxAge bounds a single operation's hold on a pool page (#352).
+// Legitimate operations are bounded by their own timeouts (navigate 18s,
+// screenshot 30s default), so an operation lease held this long is almost
+// certainly hung and its slot can be reclaimed safely.
+const DefaultTaskMaxAge = 90 * time.Second
 
 type ScreenshotOpts struct {
 	URL      string
@@ -116,10 +145,19 @@ type PoolConfig struct {
 	Headless         *bool  // nil preserves the existing headless default
 	WindowSize       string // optional actual Chromium window dimensions, WIDTH,HEIGHT
 	Locale           string // optional Chromium UI locale
+	// Timezone is an optional IANA zone exported as TZ to the browser process,
+	// so Date/Intl agree with the identity's geography (#346 90d). Empty keeps
+	// the host timezone.
+	Timezone string
 	// Stealth, when enabled, patches every pooled page with the
 	// anti-detection fingerprint so sign-in/challenge pages see a
 	// non-automation environment. Zero value = plain pool behavior.
 	Stealth StealthOptions
+	// TaskMaxAge bounds how long one operation may hold a pool page (#352). A
+	// hung operation (network/CDP call that never returns) has its lease
+	// reclaimed after this long so the slot is not pinned forever. Session-held
+	// pages are exempt. Zero/negative uses DefaultTaskMaxAge.
+	TaskMaxAge time.Duration
 }
 
 func NewPool(maxPages int) (*Pool, error) {
@@ -139,6 +177,10 @@ func NewPoolWithConfig(cfg PoolConfig) (*Pool, error) {
 	if err != nil {
 		return nil, err
 	}
+	taskMaxAge := cfg.TaskMaxAge
+	if taskMaxAge <= 0 {
+		taskMaxAge = DefaultTaskMaxAge
+	}
 	p := &Pool{
 		launchSettings:   settings,
 		keepAlive:        cfg.KeepAlive,
@@ -149,7 +191,14 @@ func NewPoolWithConfig(cfg PoolConfig) (*Pool, error) {
 		queueMax:         MaxQueueDepth,
 		blockPrivateURLs: !cfg.AllowPrivateURLs,
 		stealth:          cfg.Stealth,
+		checkedOut:       make(map[*rod.Page]pageLease),
+		taskMaxAge:       taskMaxAge,
+		watchdogInterval: 10 * time.Second,
+		watchdogDone:     make(chan struct{}),
 	}
+	// #352: reclaim operation leases that outlive taskMaxAge so a hung task
+	// cannot pin every pool slot forever (the reported "all sessions 503" state).
+	go p.runLeaseWatchdog()
 
 	// Lazy launch: Chrome is NOT started here. It starts on first getPage().
 	// This saves ~411MB of RAM when no screenshots are being requested.
@@ -333,6 +382,11 @@ drained:
 	p.browserPID = l.PID()
 	p.failCount = 0
 
+	// #349: derive the stealth UA from the browser we actually launched (unless
+	// the operator pinned user_agents). Runs before pre-warm so warm pages carry
+	// the derived UA; restartBrowser re-runs launchBrowser, refreshing on restart.
+	p.refreshDerivedUserAgent(browser)
+
 	// Pre-warm pages so first requests don't pay page-creation cost.
 	// Bounded per-page: a hung CDP must not stall the launch path again.
 	warmCount := WarmPageCount
@@ -342,7 +396,7 @@ drained:
 	for i := 0; i < warmCount; i++ {
 		warmDone := make(chan *rod.Page, 1)
 		go func() {
-			page, err := newPoolPage(browser, p.stealth)
+			page, err := newPoolPage(browser, p.stealthForNewPage())
 			if err != nil {
 				warmDone <- nil
 				return
@@ -517,9 +571,12 @@ var ErrQueueFull = fmt.Errorf("queue full")
 // ErrQueueTimeout is returned when a request waited too long in the queue.
 var ErrQueueTimeout = fmt.Errorf("queue timeout")
 
-func (p *Pool) getPage() (*rod.Page, error) { return p.getPagePrio(true) }
+func (p *Pool) getPage() (*rod.Page, error) { return p.getPagePrio(true, false) }
 
-func (p *Pool) getPagePrio(interactive bool) (*rod.Page, error) {
+// getPagePrio acquires a page. interactive=true gives queue priority; session=true
+// marks the lease long-lived so the #352 watchdog never reclaims it (the
+// SessionManager releases it on Close).
+func (p *Pool) getPagePrio(interactive, session bool) (*rod.Page, error) {
 	p.mu.Lock()
 
 	// Cancel idle timer — browser is being used
@@ -556,6 +613,7 @@ func (p *Pool) getPagePrio(interactive bool) (*rod.Page, error) {
 		if p.isBrowserAlive() {
 			p.mu.Lock()
 			p.active++
+			p.checkedOut[page] = pageLease{since: time.Now(), session: session}
 			p.mu.Unlock()
 			return page, nil
 		}
@@ -580,7 +638,7 @@ func (p *Pool) getPagePrio(interactive bool) (*rod.Page, error) {
 
 	p.mu.Lock()
 	if p.created < p.maxPages {
-		page, err := newPoolPage(p.browser, p.stealth)
+		page, err := newPoolPage(p.browser, p.stealthForNewPageLocked())
 		if err != nil {
 			// Browser connection might be dead
 			if strings.Contains(err.Error(), "closed") || strings.Contains(err.Error(), "EOF") {
@@ -589,7 +647,7 @@ func (p *Pool) getPagePrio(interactive bool) (*rod.Page, error) {
 				if restartErr := p.restartBrowserSafe(); restartErr != nil {
 					return nil, fmt.Errorf("browser restart failed: %w", restartErr)
 				}
-				return p.getPagePrio(interactive)
+				return p.getPagePrio(interactive, session)
 			} else {
 				p.mu.Unlock()
 				return nil, err
@@ -597,6 +655,7 @@ func (p *Pool) getPagePrio(interactive bool) (*rod.Page, error) {
 		}
 		p.created++
 		p.active++
+		p.checkedOut[page] = pageLease{since: time.Now(), session: session}
 		p.mu.Unlock()
 		return page, nil
 	}
@@ -641,6 +700,7 @@ func (p *Pool) getPagePrio(interactive bool) (*rod.Page, error) {
 			p.mu.Lock()
 			p.recordQueueWaitSampleLocked(waitMs)
 			p.active++
+			p.checkedOut[page] = pageLease{since: time.Now(), session: session}
 			p.mu.Unlock()
 			return page, nil
 		case <-time.After(QueueWaitMax):
@@ -660,13 +720,20 @@ func prioName(interactive bool) string {
 
 // GetPage returns a page from the pool (exported for interactive routes)
 func (p *Pool) GetPage() (*rod.Page, error) {
-	return p.getPagePrio(true)
+	return p.getPagePrio(true, false)
+}
+
+// GetPageSession acquires a page for a long-lived session (#352). The lease is
+// exempt from the stuck-task watchdog because the SessionManager owns the page's
+// lifecycle and releases it on Close.
+func (p *Pool) GetPageSession() (*rod.Page, error) {
+	return p.getPagePrio(true, true)
 }
 
 // GetPageBatch returns a page at batch priority: it defers to queued
 // interactive callers until the starvation window elapses (C-010-12).
 func (p *Pool) GetPageBatch() (*rod.Page, error) {
-	return p.getPagePrio(false)
+	return p.getPagePrio(false, false)
 }
 
 // BatchStarvationMs bounds how long batch defers to interactive waiters.
@@ -682,8 +749,150 @@ func (p *Pool) ReleasePage(page *rod.Page) {
 	p.releasePage(page)
 }
 
+// StealthConfig exposes the pool's stealth options (#338) so the session
+// layer can apply per-identity stealth on top of the pool baseline.
+func (p *Pool) StealthConfig() StealthOptions { return p.stealth }
+
+// userAgentsPinned reports whether the pool's UA list is authoritative and must
+// NOT be rewritten by live-browser derivation (#349). A list counts as pinned
+// when UserAgentsPinned is set (the config path sets this for an explicit
+// user_agents list) OR when the list is non-empty and differs from the shipped
+// default fill — options built directly (tests, programmatic callers) can set
+// UserAgents without the flag, so a non-default list is treated as an
+// intentional pin and never overwritten. The empty list is not pinned (the pool
+// may derive into it), and the shipped default fill is deliberately not pinned
+// so derivation can rewrite its Chrome major to match the live browser.
+// p.stealth is immutable after construction, so this reads it without a lock.
+func (p *Pool) userAgentsPinned() bool {
+	if p.stealth.UserAgentsPinned {
+		return true
+	}
+	uas := p.stealth.UserAgents
+	if len(uas) == 0 {
+		return false
+	}
+	if len(uas) != len(defaultPoolUserAgents) {
+		return true
+	}
+	for i := range uas {
+		if uas[i] != defaultPoolUserAgents[i] {
+			return true
+		}
+	}
+	return false
+}
+
+// refreshDerivedUserAgent detects the launched browser's Chrome major over CDP
+// and, when the operator has not pinned user_agents, records a UA list derived
+// from that version (#349). It runs on every (re)launch, so a Chrome major
+// upgrade is picked up with no code change. The CDP probe runs off p.mu; only
+// the small state assignment is locked. p.stealth is immutable after pool
+// construction, so the early reads need no lock.
+func (p *Pool) refreshDerivedUserAgent(browser *rod.Browser) {
+	if !p.stealth.Enabled() {
+		p.mu.Lock()
+		p.browserMajor, p.derivedUAs, p.userAgentSrc = 0, nil, userAgentSourceUnknown
+		p.mu.Unlock()
+		return
+	}
+	// A pinned or operator-customized UA list wins over derivation (#349); see
+	// userAgentsPinned for the exact rule. The shipped default fill is not
+	// pinned, so derivation still rewrites it.
+	if p.userAgentsPinned() {
+		p.mu.Lock()
+		p.browserMajor, p.derivedUAs, p.userAgentSrc = 0, nil, userAgentSourcePinned
+		p.mu.Unlock()
+		return
+	}
+	if !p.stealth.RandomUserAgent {
+		p.mu.Lock()
+		p.browserMajor, p.derivedUAs, p.userAgentSrc = 0, nil, userAgentSourceDefault
+		p.mu.Unlock()
+		return
+	}
+	major, err := chromeMajorFromBrowser(browser)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err != nil || major <= 0 {
+		log.Printf("[vision] #349: browser version probe failed (%v); keeping legacy UA defaults", err)
+		p.browserMajor, p.derivedUAs, p.userAgentSrc = 0, nil, userAgentSourceDefault
+		return
+	}
+	p.browserMajor = major
+	p.derivedUAs = DerivePoolUserAgents(major)
+	p.userAgentSrc = userAgentSourceDerived
+	log.Printf("[vision] #349: derived user-agent major %d from live browser", major)
+}
+
+// stealthForNewPage returns the stealth options for a newly created pool page,
+// substituting the browser-version-derived UA list when present (#349). It
+// returns a copy, so callers never observe a torn p.stealth write.
+func (p *Pool) stealthForNewPage() StealthOptions {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.stealthForNewPageLocked()
+}
+
+// stealthForNewPageLocked is stealthForNewPage for callers that already hold
+// p.mu. Go mutexes are not reentrant, so the on-demand page path in getPagePrio
+// (which holds p.mu across newPoolPage) must use this variant or it deadlocks.
+func (p *Pool) stealthForNewPageLocked() StealthOptions {
+	st := p.stealth
+	if len(p.derivedUAs) > 0 {
+		st.UserAgents = p.derivedUAs
+	}
+	return st
+}
+
+// UserAgentDiagnostics reports the effective pool user-agent source and the
+// detected Chrome major (#349), for the diagnostics surface.
+func (p *Pool) UserAgentDiagnostics() (source string, major int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return string(p.userAgentSrc), p.browserMajor
+}
+
+// Browser returns the running Chromium, launching it on demand (#339: the
+// session layer builds per-proxy browser contexts on top of the same
+// browser). Single-flight via launchMu, matching the keepalive prelaunch.
+func (p *Pool) Browser() (*rod.Browser, error) {
+	p.launchMu.Lock()
+	defer p.launchMu.Unlock()
+	p.mu.Lock()
+	alive := p.browser != nil && p.isBrowserAlive()
+	b := p.browser
+	p.mu.Unlock()
+	if alive {
+		return b, nil
+	}
+	if err := p.launchBrowser(); err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	b = p.browser
+	p.mu.Unlock()
+	if b == nil {
+		return nil, fmt.Errorf("browser unavailable after launch")
+	}
+	return b, nil
+}
+
 func (p *Pool) releasePage(page *rod.Page) {
 	if page == nil {
+		return
+	}
+	// #352: idempotency guard. If the lease watchdog already reclaimed this page
+	// (closed it, decremented active/created, dropped the lease), a late release
+	// from the still-hung operation must not double-decrement or republish a page
+	// the watchdog already closed.
+	p.mu.Lock()
+	_, tracked := p.checkedOut[page]
+	if tracked {
+		delete(p.checkedOut, page)
+	}
+	p.mu.Unlock()
+	if !tracked {
+		log.Printf("[vision] releasePage: lease already reclaimed by watchdog; skipping")
 		return
 	}
 	// about:blank never clears browser cookies or prior-origin storage. Dispose
@@ -700,7 +909,7 @@ func (p *Pool) releasePage(page *rod.Page) {
 	p.mu.Lock()
 	browser := p.browser
 	p.mu.Unlock()
-	replacement, err := newPoolPage(browser, p.stealth)
+	replacement, err := newPoolPage(browser, p.stealthForNewPage())
 	if err != nil {
 		log.Printf("[vision] isolated page replenishment failed: %v", err)
 		p.mu.Lock()
@@ -732,6 +941,58 @@ func (p *Pool) releasePage(page *rod.Page) {
 			log.Printf("[vision] discarded pool page cleanup failed: %v", err)
 		}
 	}
+}
+
+// runLeaseWatchdog periodically reclaims operation leases that outlived
+// taskMaxAge (#352). Session leases are never reclaimed here. It runs for the
+// pool's lifetime and stops when Close() closes watchdogDone.
+func (p *Pool) runLeaseWatchdog() {
+	ticker := time.NewTicker(p.watchdogInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-p.watchdogDone:
+			return
+		case <-ticker.C:
+			p.reclaimStuckLeases()
+		}
+	}
+}
+
+// reclaimStuckLeases closes and releases operation leases held longer than
+// taskMaxAge, freeing pool slots a hung operation would otherwise pin forever
+// (#352). Returns the number of leases reclaimed.
+func (p *Pool) reclaimStuckLeases() int {
+	now := time.Now()
+	type stuckLease struct {
+		page *rod.Page
+		held time.Duration
+	}
+	var stuck []stuckLease
+	p.mu.Lock()
+	for page, lease := range p.checkedOut {
+		if lease.session {
+			continue // SessionManager owns session pages; never watchdog-reclaim them.
+		}
+		if held := now.Sub(lease.since); held >= p.taskMaxAge {
+			stuck = append(stuck, stuckLease{page: page, held: held})
+			delete(p.checkedOut, page)
+			p.active--
+			p.created--
+		}
+	}
+	p.scheduleIdleShutdown()
+	p.mu.Unlock()
+	for _, s := range stuck {
+		if err := closePoolPage(s.page); err != nil {
+			log.Printf("[vision] watchdog page disposal failed: %v", err)
+		}
+		log.Printf("[vision] watchdog reclaimed stuck operation lease (held %s >= max %s); slot released", s.held, p.taskMaxAge)
+	}
+	if len(stuck) > 0 {
+		atomic.AddInt64(&p.watchdogReclaims, int64(len(stuck)))
+	}
+	return len(stuck)
 }
 
 // scheduleIdleShutdown starts or resets the idle timer.
@@ -1167,6 +1428,7 @@ func extractDOMReport(page *rod.Page) string {
 }
 
 func (p *Pool) Close() {
+	p.watchdogStop.Do(func() { close(p.watchdogDone) })
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.idleTimer != nil {
@@ -1240,6 +1502,32 @@ func (p *Pool) Stats() map[string]any {
 	queueP95WaitMs := percentileInt64(p.queueWaitSamples, 0.95)
 	queueP99WaitMs := percentileInt64(p.queueWaitSamples, 0.99)
 
+	// #349: the effective UA list is the derived one when present, else the
+	// configured/default list.
+	effectiveUAs := p.stealth.UserAgents
+	if len(p.derivedUAs) > 0 {
+		effectiveUAs = p.derivedUAs
+	}
+	// #349: report "unknown" rather than the zero value before first launch.
+	uaSource := string(p.userAgentSrc)
+	if uaSource == "" {
+		uaSource = string(userAgentSourceUnknown)
+	}
+
+	// #352: lease observability — oldest operation lease age + session count so a
+	// saturated/pinned pool is diagnosable without a restart.
+	oldestOpLeaseMs := int64(0)
+	sessionPages := 0
+	for _, lease := range p.checkedOut {
+		if lease.session {
+			sessionPages++
+			continue
+		}
+		if ms := time.Since(lease.since).Milliseconds(); ms > oldestOpLeaseMs {
+			oldestOpLeaseMs = ms
+		}
+	}
+
 	stats := map[string]any{
 		"max_pages":        p.maxPages,
 		"webmcp_requested": p.launchSettings.webMCP,
@@ -1256,7 +1544,12 @@ func (p *Pool) Stats() map[string]any {
 		"fail_count":       p.failCount,
 		"screenshot_count": atomic.LoadInt64(&p.screenshotCount),
 		"recycle_every":    RecycleAfter,
-		"rss_pressure":     p.rssPressureSnapshotLocked(),
+		// #352: lease watchdog observability.
+		"oldest_operation_lease_ms": oldestOpLeaseMs,
+		"session_pages":             sessionPages,
+		"watchdog_reclaims":         atomic.LoadInt64(&p.watchdogReclaims),
+		"task_max_age_ms":           p.taskMaxAge.Milliseconds(),
+		"rss_pressure":              p.rssPressureSnapshotLocked(),
 		"queue": map[string]any{
 			"depth":         atomic.LoadInt64(&p.queued),
 			"max":           p.queueMax,
@@ -1267,6 +1560,13 @@ func (p *Pool) Stats() map[string]any {
 			"p99_wait_ms":   queueP99WaitMs,
 			"max_wait_ms":   atomic.LoadInt64(&p.queueWaitMaxMs),
 			"total_wait_ms": atomic.LoadInt64(&p.queueWaitTotalMs),
+		},
+		// #349: effective user-agent source + list for diagnostics.
+		"user_agent": map[string]any{
+			"source":       uaSource,
+			"chrome_major": p.browserMajor,
+			"derived":      len(p.derivedUAs) > 0,
+			"user_agents":  effectiveUAs,
 		},
 	}
 	if p.cache != nil {

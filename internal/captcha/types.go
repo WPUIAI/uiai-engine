@@ -153,6 +153,9 @@ type StealthConfig struct {
 	PatchWebdriver  bool     `yaml:"patch_webdriver" json:"patch_webdriver"`
 	RandomUserAgent bool     `yaml:"random_user_agent" json:"random_user_agent"`
 	UserAgents      []string `yaml:"user_agents" json:"user_agents"`
+	// Timezone is an optional IANA zone reported to solved pages so their
+	// clock agrees with the identity's geography (#346 90d).
+	Timezone string `yaml:"timezone,omitempty" json:"timezone,omitempty"`
 	// ApplyToSessions extends this stealth patch to ordinary engine browser
 	// sessions (pooled pages) so sign-in and challenge pages see the same
 	// hardened environment the solver uses. Default false preserves plain
@@ -241,9 +244,9 @@ func DefaultCaptchaConfig() CaptchaConfig {
 			PatchWebdriver:  true,
 			RandomUserAgent: true,
 			UserAgents: []string{
-				"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-				"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-				"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+				"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
+				"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
+				"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
 			},
 		},
 		Stats: StatsConfig{

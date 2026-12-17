@@ -23,7 +23,13 @@ func MountHealth(r chi.Router, cfg *config.Config, aiProv *ai.Provider) {
 			"version":   buildinfo.Version,
 			"buildTime": buildinfo.BuildTime,
 			"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+			// #348: authority reachability so an operator can tell a degraded
+			// (WP cloud unreachable) engine from a healthy one at a glance.
+			"authority": aiProv.AuthorityStatus(),
 		})
+	})
+	r.Get("/authority", func(w http.ResponseWriter, req *http.Request) {
+		writeJSON(w, 200, aiProv.AuthorityStatus())
 	})
 	r.Get("/providers", func(w http.ResponseWriter, req *http.Request) {
 		providerSet := map[string]bool{}

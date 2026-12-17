@@ -26,6 +26,7 @@ const defaultSearchLimit = 5
 const maxSearchLimit = 20
 const defaultSearchCacheTTLSeconds = 3600
 const maxSearchCacheEntries = 512
+const searchChallengeBackoff = 60 * time.Second
 const maxSearchTitleChars = 200
 const maxSearchDescriptionChars = 500
 const maxSearchSourceChars = 120
@@ -55,11 +56,15 @@ type searchResult struct {
 }
 
 type searchResponse struct {
-	Schema          string                  `json:"schema"`
-	Provider        string                  `json:"provider"`
-	Query           string                  `json:"query"`
-	Count           int                     `json:"count"`
-	Cached          bool                    `json:"cached"`
+	Schema   string `json:"schema"`
+	Provider string `json:"provider"`
+	Query    string `json:"query"`
+	Count    int    `json:"count"`
+	Cached   bool   `json:"cached"`
+	// Path names which transport answered (#357): "http" for a direct provider
+	// fetch, "browser_escalated" when a provider challenge was resolved by
+	// re-running the query in a managed browser session.
+	Path            string                  `json:"path"`
 	CacheTTLSeconds int                     `json:"cache_ttl_seconds"`
 	Results         []searchResult          `json:"results"`
 	Next            []string                `json:"next"`
@@ -87,6 +92,19 @@ var searchCache = struct {
 	sync.Mutex
 	entries map[string]searchCacheEntry
 }{entries: map[string]searchCacheEntry{}}
+
+// searchChallengeCacheEntry records a provider challenge so an agent that
+// re-runs the same challenged query is answered from cache instead of burning
+// another provider round-trip and DDG pacing slot (#356).
+type searchChallengeCacheEntry struct {
+	err       *upstreamSearchError
+	expiresAt time.Time
+}
+
+var searchChallengeCache = struct {
+	sync.Mutex
+	entries map[string]searchChallengeCacheEntry
+}{entries: map[string]searchChallengeCacheEntry{}}
 
 type braveWebResponse struct {
 	Web struct {
@@ -181,6 +199,28 @@ func runSearch(w http.ResponseWriter, httpReq *http.Request, cfg *config.Config,
 		results, cached, err = executeSearchProvider(httpReq, cfg, provider, query, limit, ttl)
 		if err == nil {
 			break
+		}
+	}
+	// #357: a provider challenge is not a dead end. When the browser-escalation
+	// glue is wired (vision available), re-run the challenged query in a managed
+	// browser session before surfacing the challenge as a hard error. A failed or
+	// unavailable escalation falls through to the challenge error handling below.
+	if err != nil {
+		var challenge *upstreamSearchError
+		if errors.As(err, &challenge) && challenge.setupReason == "provider_challenge" {
+			if runtime := searchBreakersFor(httpReq); runtime != nil && runtime.escalator != nil {
+				escResults, ok, escErr := runtime.escalator.EscalateSearch(httpReq.Context(), provider, query, limit)
+				if escErr == nil && ok {
+					escResults = deduplicateSearchResults(escResults)
+					annotateSearchEvidence(escResults, provider, query)
+					if ttl > 0 {
+						setCachedSearch(provider, query, limit, escResults, time.Now().Add(ttl))
+					}
+					runtime.recordEscalation(provider)
+					writeSearchResponsePath(w, httpReq, cfg, provider, query, escResults, false, ttl, "browser_escalated")
+					return
+				}
+			}
 		}
 	}
 	var spacing *searchRequestSpacingError
@@ -304,12 +344,20 @@ func searchCacheTTL() time.Duration {
 }
 
 func writeSearchResponse(w http.ResponseWriter, req *http.Request, cfg *config.Config, provider, query string, results []searchResult, cached bool, ttl time.Duration, details ...searchResearchDetails) {
+	writeSearchResponsePath(w, req, cfg, provider, query, results, cached, ttl, "http", details...)
+}
+
+// writeSearchResponsePath is writeSearchResponse with an explicit transport
+// path receipt (#357): "http" for a direct provider fetch, "browser_escalated"
+// when a challenge was resolved through a managed browser session.
+func writeSearchResponsePath(w http.ResponseWriter, req *http.Request, cfg *config.Config, provider, query string, results []searchResult, cached bool, ttl time.Duration, path string, details ...searchResearchDetails) {
 	response := searchResponse{
 		Schema:          "uiai.search_results.v1",
 		Provider:        provider,
 		Query:           query,
 		Count:           len(results),
 		Cached:          cached,
+		Path:            path,
 		CacheTTLSeconds: int(ttl / time.Second),
 		Results:         results,
 		Next:            []string{"browser_open a selected result URL", "browser_read page text", "browser_diagnostics on navigation failure", "cite selected result with evidence_ref"},
@@ -390,6 +438,40 @@ func setCachedSearch(provider, query string, limit int, results []searchResult, 
 }
 
 // Caller holds searchCache's lock; expiry has one owner for writes and health.
+func getCachedChallenge(provider, query string, limit int, now time.Time) (*upstreamSearchError, bool) {
+	key := searchCacheKey(provider, query, limit)
+	searchChallengeCache.Lock()
+	defer searchChallengeCache.Unlock()
+	entry, ok := searchChallengeCache.entries[key]
+	if !ok {
+		return nil, false
+	}
+	if !now.Before(entry.expiresAt) {
+		delete(searchChallengeCache.entries, key)
+		return nil, false
+	}
+	copied := *entry.err
+	return &copied, true
+}
+
+func setCachedChallenge(provider, query string, limit int, err *upstreamSearchError, expiresAt time.Time) {
+	key := searchCacheKey(provider, query, limit)
+	searchChallengeCache.Lock()
+	defer searchChallengeCache.Unlock()
+	if _, exists := searchChallengeCache.entries[key]; !exists && len(searchChallengeCache.entries) >= maxSearchCacheEntries {
+		oldest := ""
+		var expiry time.Time
+		for candidate, e := range searchChallengeCache.entries {
+			if oldest == "" || e.expiresAt.Before(expiry) || (e.expiresAt.Equal(expiry) && candidate < oldest) {
+				oldest = candidate
+				expiry = e.expiresAt
+			}
+		}
+		delete(searchChallengeCache.entries, oldest)
+	}
+	searchChallengeCache.entries[key] = searchChallengeCacheEntry{err: err, expiresAt: expiresAt}
+}
+
 func pruneExpiredSearchCacheLocked(now time.Time) {
 	for key, entry := range searchCache.entries {
 		if !now.Before(entry.ExpiresAt) {

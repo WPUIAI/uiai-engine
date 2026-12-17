@@ -68,7 +68,7 @@ func createPoolPage(browser *rod.Browser, stealth StealthOptions) (*rod.Page, er
 			}
 		}
 		if ua := stealth.PickUserAgent(); ua != "" {
-			if err := page.Context(context.Background()).Timeout(3 * time.Second).SetUserAgent(&proto.NetworkSetUserAgentOverride{UserAgent: ua}); err != nil {
+			if err := page.Context(context.Background()).Timeout(3 * time.Second).SetUserAgent(UserAgentOverride(ua)); err != nil {
 				_ = isolated.Context(context.Background()).Timeout(2 * time.Second).Close()
 				return nil, fmt.Errorf("apply stealth user agent: %w", err)
 			}

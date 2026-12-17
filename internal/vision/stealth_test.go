@@ -110,3 +110,42 @@ func TestPickUserAgentDisabled(t *testing.T) {
 		t.Fatalf("randomization off must return empty UA, got %q", ua)
 	}
 }
+
+// #351: stealth is the shipped default. The defaulting helper must inject
+// apply_to_sessions:true when absent (including a nil map) and never mutate
+// the caller's map or override an explicit value.
+func TestStealthWithShippedDefaults(t *testing.T) {
+	// nil and empty maps become stealth-on.
+	for _, in := range []map[string]any{nil, {}} {
+		got := StealthWithShippedDefaults(in)
+		if v, _ := got["apply_to_sessions"].(bool); !v {
+			t.Fatalf("nil/empty map must default apply_to_sessions to true, got %+v", got)
+		}
+		// And the shipped default actually enables pool stealth.
+		if st := StealthFromYAML(got); !st.Enabled() {
+			t.Fatalf("shipped default must enable pool stealth, got %+v", st)
+		}
+	}
+	// A map with other settings but no apply_to_sessions keeps them and gains the default.
+	in := map[string]any{"patch_webdriver": true, "timezone": "America/Los_Angeles"}
+	got := StealthWithShippedDefaults(in)
+	if v, _ := got["apply_to_sessions"].(bool); !v {
+		t.Fatal("missing apply_to_sessions must default to true")
+	}
+	if got["timezone"] != "America/Los_Angeles" || got["patch_webdriver"] != true {
+		t.Fatalf("existing stealth settings must be preserved: %+v", got)
+	}
+	if _, ok := in["apply_to_sessions"]; ok {
+		t.Fatal("input map must not be mutated")
+	}
+	// An explicit value always wins (deterministic-mode opt-out).
+	if explicit := StealthWithShippedDefaults(map[string]any{"apply_to_sessions": false}); explicit["apply_to_sessions"] != false {
+		t.Fatal("explicit false opt-out must be preserved")
+	}
+	if st := StealthFromYAML(StealthWithShippedDefaults(map[string]any{"apply_to_sessions": false})); st.Enabled() {
+		t.Fatal("apply_to_sessions:false must restore raw behavior")
+	}
+	if on := StealthWithShippedDefaults(map[string]any{"apply_to_sessions": true}); on["apply_to_sessions"] != true {
+		t.Fatal("explicit true must be preserved")
+	}
+}

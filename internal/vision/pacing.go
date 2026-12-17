@@ -19,6 +19,13 @@ type PaceConfig struct {
 	CPSMin     float64 `json:"cps_min,omitempty"`
 	CPSMax     float64 `json:"cps_max,omitempty"`
 	Seed       *int64  `json:"seed,omitempty"`
+	// PointerProfile, ScrollingProfile, and NavigationProfile select the
+	// motion-shaping layer of humanized pacing (#346 90c): jittered pointer
+	// approach before clicks, eased incremental scrolling, and paced
+	// navigation. "" or "direct" keep the existing instant behavior.
+	PointerProfile    string `json:"pointer_profile,omitempty"`
+	ScrollingProfile  string `json:"scrolling_profile,omitempty"`
+	NavigationProfile string `json:"navigation_profile,omitempty"`
 }
 
 type PaceStats struct {
@@ -39,10 +46,20 @@ type sessionPacer struct {
 
 func newSessionPacer(config PaceConfig) (*sessionPacer, error) {
 	if config.Mode == "" || config.Mode == "instant" {
-		if config.MedianMS != 0 || config.MinClickMS != 0 || config.CPSMin != 0 || config.CPSMax != 0 || config.Seed != nil {
+		if config.MedianMS != 0 || config.MinClickMS != 0 || config.CPSMin != 0 || config.CPSMax != 0 || config.Seed != nil ||
+			config.PointerProfile != "" || config.ScrollingProfile != "" || config.NavigationProfile != "" {
 			return nil, fmt.Errorf("instant pace does not accept timing options")
 		}
 		return nil, nil
+	}
+	for name, profile := range map[string]string{
+		"pointer_profile": config.PointerProfile, "scrolling_profile": config.ScrollingProfile, "navigation_profile": config.NavigationProfile,
+	} {
+		switch profile {
+		case "", "direct", "humanized":
+		default:
+			return nil, fmt.Errorf("%s must be empty, direct, or humanized", name)
+		}
 	}
 	if config.Mode != "human" && config.Mode != "custom" {
 		return nil, fmt.Errorf("unsupported pace mode")
@@ -116,6 +133,30 @@ func (p *sessionPacer) actionDelay(kind string) time.Duration {
 func (p *sessionPacer) keyDelay() time.Duration {
 	cps := p.config.CPSMin + p.random.Float64()*(p.config.CPSMax-p.config.CPSMin)
 	return time.Duration(float64(time.Second) / cps)
+}
+
+// pointerHumanized reports whether clicks should approach the target with a
+// jittered pointer path instead of teleporting the cursor.
+func (p *sessionPacer) pointerHumanized() bool {
+	return p != nil && p.config.PointerProfile == "humanized"
+}
+
+// scrollHumanized reports whether scrolls should step with easing instead of
+// jumping in one dispatch.
+func (p *sessionPacer) scrollHumanized() bool {
+	return p != nil && p.config.ScrollingProfile == "humanized"
+}
+
+// navigationHumanized reports whether navigations should be paced.
+func (p *sessionPacer) navigationHumanized() bool {
+	return p != nil && p.config.NavigationProfile == "humanized"
+}
+
+// navigationDelay returns a human-scale pause before navigating: log-normal
+// around 600ms, clamped to 300..1500ms. Caller holds the session lock.
+func (p *sessionPacer) navigationDelay() time.Duration {
+	ms := 600.0 * math.Exp(0.4*p.random.NormFloat64())
+	return time.Duration(math.Min(1500, math.Max(300, ms)) * float64(time.Millisecond))
 }
 
 // Caller holds the session lock; waits share the existing action context and do

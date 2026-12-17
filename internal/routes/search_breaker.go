@@ -38,6 +38,12 @@ type SearchRuntime struct {
 	mu                sync.Mutex
 	now               func() time.Time
 	circuits          map[string]searchCircuit
+	telemetry         map[string]*searchProviderTelemetry // #357 piece 4 challenge/escalation counts
+	// escalator is the #357 browser-escalation glue. It is set once at server
+	// startup (before any request is served) and read-only thereafter, so it
+	// needs no lock. A nil value means vision is unavailable and challenges stay
+	// hard errors.
+	escalator SearchBrowserEscalator
 }
 type searchCircuitStatus struct {
 	State               string `json:"state"`
@@ -48,8 +54,29 @@ type searchCircuitStatus struct {
 type searchCircuitOpenError struct{ retryAfter int }
 
 func (*searchCircuitOpenError) Error() string { return "search provider circuit is cooling down" }
+
+// searchProviderTelemetry counts real per-provider challenge events and the
+// browser escalations that resolved them (#357 piece 4). Cumulative since engine
+// start; surfaced in the provider inventory so operators and agents can see which
+// providers are running hot and whether escalation is carrying the load.
+type searchProviderTelemetry struct {
+	ChallengeCount  int `json:"challenge_count"`
+	EscalationCount int `json:"escalation_count"`
+}
+
 func newSearchBreakers(now func() time.Time) *SearchRuntime {
-	return &SearchRuntime{now: now, circuits: make(map[string]searchCircuit)}
+	return &SearchRuntime{now: now, circuits: make(map[string]searchCircuit), telemetry: make(map[string]*searchProviderTelemetry)}
+}
+
+// SetBrowserEscalator wires the #357 browser-escalation glue. It is intended to
+// be called once at server startup, before requests are served; the field is
+// read-only thereafter, so no locking is required. Passing nil disables
+// escalation (challenges remain hard errors).
+func (b *SearchRuntime) SetBrowserEscalator(e SearchBrowserEscalator) {
+	if b == nil {
+		return
+	}
+	b.escalator = e
 }
 func searchBreakersFor(req *http.Request) *SearchRuntime {
 	b, _ := req.Context().Value(searchBreakersKey{}).(*SearchRuntime)
@@ -147,6 +174,56 @@ func (b *SearchRuntime) status(id string) searchCircuitStatus {
 		}
 	}
 	return status
+}
+
+// recordChallenge counts one real provider challenge (#357 piece 4). Cached
+// challenge hits do not call this, so the count tracks provider round-trips that
+// were actually challenged, not negative-cache replays.
+func (b *SearchRuntime) recordChallenge(id string) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.telemetryLocked(id).ChallengeCount++
+}
+
+// recordEscalation counts one browser escalation that resolved a challenge
+// (#357 piece 4).
+func (b *SearchRuntime) recordEscalation(id string) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.telemetryLocked(id).EscalationCount++
+}
+
+// telemetryLocked returns the telemetry entry for id, creating it if needed.
+// The caller must hold b.mu.
+func (b *SearchRuntime) telemetryLocked(id string) *searchProviderTelemetry {
+	if b.telemetry == nil {
+		b.telemetry = make(map[string]*searchProviderTelemetry)
+	}
+	t := b.telemetry[id]
+	if t == nil {
+		t = &searchProviderTelemetry{}
+		b.telemetry[id] = t
+	}
+	return t
+}
+
+// providerTelemetry returns a copy of the telemetry for id (zero if none).
+func (b *SearchRuntime) providerTelemetry(id string) searchProviderTelemetry {
+	if b == nil {
+		return searchProviderTelemetry{}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if t, ok := b.telemetry[id]; ok {
+		return *t
+	}
+	return searchProviderTelemetry{}
 }
 
 // NewSearchRuntime is shared only by one engine's search and health routes.

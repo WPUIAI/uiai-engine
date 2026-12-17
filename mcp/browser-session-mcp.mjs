@@ -447,6 +447,7 @@ async function toolsCall(name, args) {
 
     case "browser_webmcp_status":
     case "browser_webmcp_discover":
+    case "browser_webmcp_verify":
     case "browser_webmcp_invoke": {
       const request = webMCPRequest(name.slice("browser_webmcp_".length), args);
       url = ENGINE + request.path;
