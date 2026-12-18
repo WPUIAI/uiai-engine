@@ -66,6 +66,28 @@ fi
 SSH=(ssh -p "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING" "$REMOTE_TARGET")
 SCP=(scp -P "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING")
 
+# --- TEMP disk audit (branch chore/ovh-disk-audit; read-only, safe to ignore/remove) ---
+echo "=== OVH DISK AUDIT START ==="
+"${SSH[@]}" bash -s <<'AUDIT_REMOTE' || echo "AUDIT_NOTE: audit script failed (continuing deploy)"
+export DEBIAN_FRONTEND=noninteractive
+echo "===IDENT==="; hostname; date -u; uptime
+echo "===DF==="; df -h; echo; df -i / 2>/dev/null | tail -2
+echo "===DU_ROOT==="; du -xh --max-depth=1 / 2>/dev/null | sort -rh | head -25
+echo "===DU_VAR==="; du -xh --max-depth=2 /var 2>/dev/null | sort -rh | head -20
+echo "===DU_HOME==="; du -xh --max-depth=2 /home 2>/dev/null | sort -rh | head -20
+echo "===DOCKER==="; if command -v docker >/dev/null 2>&1; then docker system df 2>/dev/null; echo ---IMAGES---; docker images -a --format '{{.Repository}}:{{.Tag}} {{.Size}} {{.ID}}' 2>/dev/null | head -40; echo ---CONTAINERS---; docker ps -a --format '{{.Names}} {{.Status}} {{.Size}}' 2>/dev/null | head -20; echo ---VOLUMES---; docker volume ls -q 2>/dev/null | head -30; else echo no-docker; fi
+echo "===JOURNAL==="; journalctl --disk-usage 2>/dev/null || echo no-journal
+echo "===APT==="; du -sh /var/cache/apt 2>/dev/null || true
+echo "===BIGFILES==="; find / -xdev -type f -size +200M 2>/dev/null | head -60 | xargs -r ls -lh 2>/dev/null | awk '{print $5, $9}' | sort -rh | head -30
+echo "===TMP==="; du -sh /tmp /var/tmp 2>/dev/null || true
+echo "===CACHES==="; du -sh /root/.cache /home/*/.cache 2>/dev/null || true
+echo "===LOGS==="; du -sh /var/log 2>/dev/null || true; find /var/log -type f -size +50M 2>/dev/null | head -15 | xargs -r ls -lh 2>/dev/null | awk '{print $5, $9}'
+echo "===KERNELS==="; dpkg -l 'linux-image-*' 2>/dev/null | awk '/^ii/{print $2, $3}' || true
+echo "===SNAPS==="; snap list --all 2>/dev/null | head -10 || true
+echo "===DONE==="
+AUDIT_REMOTE
+echo "=== OVH DISK AUDIT END ==="
+
 "${SSH[@]}" bash -s -- "$REMOTE_INSTALL_ROOT" "$REMOTE_SERVICE_NAME" <<"REMOTE_PREFLIGHT"
 set -euo pipefail
 install_root=$1
