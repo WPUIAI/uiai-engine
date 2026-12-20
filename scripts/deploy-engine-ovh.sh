@@ -66,22 +66,31 @@ fi
 SSH=(ssh -p "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING" "$REMOTE_TARGET")
 SCP=(scp -P "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING")
 
-# --- TEMP openclaw model switch (branch feat/ovh-cleanup) ---
-echo "=== OPENCLAW SWITCH START ==="; date -u
-"${SSH[@]}" bash -s <<'OC_REMOTE' || echo "OC_NOTE: openclaw switch script failed (continuing deploy)"
+# --- TEMP openclaw model switch v2 (correct config path via OPENCLAW_CONFIG_PATH) ---
+echo "=== OPENCLAW SWITCH V2 START ==="; date -u
+"${SSH[@]}" bash -s <<'OC2_REMOTE' || echo "OC2_NOTE: openclaw switch v2 failed (continuing deploy)"
 set -u
-echo "--- unit file"
-systemctl cat openclaw-gateway.service 2>/dev/null | grep -vE "^#" | head -25
-echo "--- gateway env: openai/codex/anthropic-related names"
-systemctl show openclaw-gateway.service -p Environment 2>/dev/null | tr ' ' '\n' | grep -iE "openai|codex|anthropic|llm" | sed 's/=.*$/=<set>/' | head -10
-echo "--- config BEFORE"
-cat /home/wirebot/.openclaw/openclaw.json 2>/dev/null
+CFG=/data/wirebot/users/verious/openclaw.json
+echo "--- env file: /etc/wirebot/openclaw.env (names + masked values)"
+if [ -f /etc/wirebot/openclaw.env ]; then
+  while IFS== read -r k v; do
+    [ -z "$k" ] && continue
+    case "$k" in \#*) continue;; esac
+    echo "$k=${v:0:6} (${#v} chars)"
+  done < /etc/wirebot/openclaw.env
+else
+  echo "env file missing"
+fi
+echo "--- state dir listing"
+ls -la /data/wirebot/users/verious/ 2>/dev/null | head -15
+echo "--- config BEFORE ($CFG)"
+cat "$CFG" 2>/dev/null || echo "FILE MISSING"
 echo "--- apply: primary=openai/gpt-6.3-astra thinking=high"
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-cp -a /home/wirebot/.openclaw/openclaw.json "/home/wirebot/.openclaw/openclaw.json.bak-pre-astra-$STAMP" 2>/dev/null || true
+cp -a "$CFG" "$CFG.bak-pre-astra-$STAMP" 2>/dev/null || true
 python3 - <<'PYEOF'
 import json
-p = '/home/wirebot/.openclaw/openclaw.json'
+p = '/data/wirebot/users/verious/openclaw.json'
 d = json.load(open(p))
 a = d.setdefault('agents', {}).setdefault('defaults', {})
 a.setdefault('model', {})['primary'] = 'openai/gpt-6.3-astra'
@@ -91,20 +100,27 @@ json.dump(d, open(p, 'w'), indent=2)
 print('config updated:', p)
 PYEOF
 echo "--- config AFTER"
-cat /home/wirebot/.openclaw/openclaw.json 2>/dev/null
+cat "$CFG" 2>/dev/null
 echo "--- restart gateway"
 systemctl restart openclaw-gateway.service
 sleep 6
 echo "is-active: $(systemctl is-active openclaw-gateway.service)"
-echo "--- verify via CLI (as wirebot)"
-runuser -u wirebot -- bash -lc 'timeout 40 openclaw models list 2>&1 | head -30' || echo "models list FAILED"
-runuser -u wirebot -- bash -lc 'timeout 40 openclaw status 2>&1 | head -30' || echo "status FAILED"
-echo "--- disk now"
+echo "--- gateway log tail (model-related)"
+journalctl -u openclaw-gateway.service -n 40 --no-pager 2>/dev/null | grep -iE "model|astra|openai|thinking|error" | tail -12
+echo "--- CLI verify (as wirebot, with the service's real env)"
+PID=$(pgrep -f "openclaw.mjs gateway" | head -1)
+if [ -n "$PID" ]; then
+  REALPATH=$(tr '\0' '\n' < "/proc/$PID/environ" 2>/dev/null | grep '^PATH=' | cut -d= -f2-)
+  echo "using gateway PATH: ${REALPATH:0:80}"
+  runuser -u wirebot -- env PATH="$REALPATH" OPENCLAW_STATE_DIR=/data/wirebot/users/verious OPENCLAW_CONFIG_PATH=/data/wirebot/users/verious/openclaw.json bash -c 'timeout 40 openclaw models list 2>&1 | head -30' || echo "models list FAILED"
+  runuser -u wirebot -- env PATH="$REALPATH" OPENCLAW_STATE_DIR=/data/wirebot/users/verious OPENCLAW_CONFIG_PATH=/data/wirebot/users/verious/openclaw.json bash -c 'timeout 40 openclaw status 2>&1 | head -25' || echo "status FAILED"
+else
+  echo "no gateway process found for env extraction"
+fi
 df -h / | tail -1
-echo "=== OPENCLAW SWITCH DONE ==="
-OC_REMOTE
-echo "=== OPENCLAW SWITCH END ===""${SSH[@]}" bash -s -- "$REMOTE_INSTALL_ROOT" "$REMOTE_SERVICE_NAME" <<"REMOTE_PREFLIGHT"
-set -euo pipefail
+echo "=== OPENCLAW SWITCH V2 DONE ==="
+OC2_REMOTE
+echo "=== OPENCLAW SWITCH V2 END ==="set -euo pipefail
 install_root=$1
 service_name=$2
 test -d "$install_root"
