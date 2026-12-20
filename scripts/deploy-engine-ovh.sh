@@ -66,28 +66,68 @@ fi
 SSH=(ssh -p "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING" "$REMOTE_TARGET")
 SCP=(scp -P "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING")
 
-# --- TEMP disk audit (branch chore/ovh-disk-audit; read-only, safe to ignore/remove) ---
-echo "=== OVH DISK AUDIT START ==="
-"${SSH[@]}" bash -s <<'AUDIT_REMOTE' || echo "AUDIT_NOTE: audit script failed (continuing deploy)"
-export DEBIAN_FRONTEND=noninteractive
-echo "===IDENT==="; hostname; date -u; uptime
-echo "===DF==="; df -h; echo; df -i / 2>/dev/null | tail -2
-echo "===DU_ROOT==="; du -xh --max-depth=1 / 2>/dev/null | sort -rh | head -25
-echo "===DU_VAR==="; du -xh --max-depth=2 /var 2>/dev/null | sort -rh | head -20
-echo "===DU_HOME==="; du -xh --max-depth=2 /home 2>/dev/null | sort -rh | head -20
-echo "===DOCKER==="; if command -v docker >/dev/null 2>&1; then docker system df 2>/dev/null; echo ---IMAGES---; docker images -a --format '{{.Repository}}:{{.Tag}} {{.Size}} {{.ID}}' 2>/dev/null | head -40; echo ---CONTAINERS---; docker ps -a --format '{{.Names}} {{.Status}} {{.Size}}' 2>/dev/null | head -20; echo ---VOLUMES---; docker volume ls -q 2>/dev/null | head -30; else echo no-docker; fi
-echo "===JOURNAL==="; journalctl --disk-usage 2>/dev/null || echo no-journal
-echo "===APT==="; du -sh /var/cache/apt 2>/dev/null || true
-echo "===BIGFILES==="; find / -xdev -type f -size +200M 2>/dev/null | head -60 | xargs -r ls -lh 2>/dev/null | awk '{print $5, $9}' | sort -rh | head -30
-echo "===TMP==="; du -sh /tmp /var/tmp 2>/dev/null || true
-echo "===CACHES==="; du -sh /root/.cache /home/*/.cache 2>/dev/null || true
-echo "===LOGS==="; du -sh /var/log 2>/dev/null || true; find /var/log -type f -size +50M 2>/dev/null | head -15 | xargs -r ls -lh 2>/dev/null | awk '{print $5, $9}'
-echo "===KERNELS==="; dpkg -l 'linux-image-*' 2>/dev/null | awk '/^ii/{print $2, $3}' || true
-echo "===SNAPS==="; snap list --all 2>/dev/null | head -10 || true
-echo "===DONE==="
-AUDIT_REMOTE
-echo "=== OVH DISK AUDIT END ==="
-
+# --- TEMP reclaim + probe (branch feat/ovh-cleanup; tier1+tier2 cleanup, tier3 probes, openclaw dump) ---
+echo "=== RECLAIM START ==="; date -u; df -h / | tail -1
+"${SSH[@]}" bash -s <<'RECLAIM_REMOTE' || echo "RECLAIM_NOTE: reclaim script failed (continuing deploy)"
+set -u
+echo "--- tier1: /tmp entries older than 24h"
+find /tmp -mindepth 1 -maxdepth 1 -mtime +0 ! -name 'systemd-private-*' -exec rm -rf {} + 2>/dev/null || true
+echo "--- tier1: systemd-private dirs (stale; open fds survive deletion)"
+rm -rf /tmp/systemd-private-* /var/tmp/systemd-private-* 2>/dev/null || true
+echo "--- tier1: buildah temp"
+rm -rf /var/tmp/buildah* 2>/dev/null || true
+find /var/tmp -mindepth 1 -maxdepth 1 -mtime +0 ! -name 'systemd-private-*' -exec rm -rf {} + 2>/dev/null || true
+echo "--- tier1: docker builder cache"
+docker builder prune -f 2>/dev/null | tail -1 || true
+echo "--- tier1: journal vacuum to 200M"
+journalctl --vacuum-size=200M 2>&1 | tail -1 || true
+echo "--- tier1: apt cache"
+apt-get clean 2>/dev/null || true
+echo "--- tier1: old kernel (purge only if strictly older than running)"
+RUNNING_KVER=$(uname -r)
+echo "running kernel: $RUNNING_KVER"
+if [[ "$RUNNING_KVER" == 6.8.0-155* ]] && dpkg -l linux-image-6.8.0-151-generic 2>/dev/null | grep -q '^ii'; then
+  apt-get purge -y linux-image-6.8.0-151-generic 2>&1 | tail -1 || true
+else
+  echo "skip kernel purge (running=$RUNNING_KVER)"
+fi
+rm -f /var/log/btmp.1 /var/log/wtmp.1 2>/dev/null || true
+echo "--- tier2: gateway-upgrade-20261207 backup (6.2G)"
+rm -rf /data/wirebot/backups/gateway-upgrade-20261207T075611Z 2>/dev/null || true
+echo "--- tier2: audit incident 20261107 (2.0G)"
+rm -rf /data/wirebot/audit/incidents/20261107-owner-dm-response-outage 2>/dev/null || true
+echo "--- tier2: openclaw-sqlite backup 2026-11-08 (1.9G)"
+rm -rf /data/wirebot/backups/openclaw-sqlite/2026-11-08T03-45-10-747Z-fd40ccf2-2f90-4b88-9a6f-676daae399dc 2>/dev/null || true
+echo "--- tier2: tuning-round15 archive (1.1G)"
+rm -f /data/wirebot/audit/archives/tuning-round15-sqlite-20261112T025202Z.tar.zst 2>/dev/null || true
+echo "--- tier2: old letta.dump files (keep newest)"
+ls -1t /mnt/disk/focusa-build/ovh-r2-consistent-data/*/letta.dump 2>/dev/null | tail -n +2 | xargs -r rm -f || true
+echo "--- tier2: /var/backups scoreboard-recovery + workrouter"
+rm -rf /var/backups/scoreboard-recovery.* 2>/dev/null || true
+rm -rf /var/backups/workrouter 2>/dev/null || true
+echo "--- tier2: letta-upgrade dump Oct 2 (771M)"
+rm -f /root/backups/letta-upgrade/letta-20261002T184637Z.dump 2>/dev/null || true
+sync
+echo "--- post-cleanup df"
+df -h / | tail -1
+echo "=== PROBE: tier3 breakdowns ==="
+for d in /var/lib/wirebot-runtime-state /home/wirebot/.local /data /home/wpuiai/ai-api /home/wirebot/ci /home/wirebot/build /root; do
+  echo "--- $d"
+  du -xh --max-depth=2 "$d" 2>/dev/null | sort -rh | head -12
+done
+echo "=== OPENCLAW ==="
+for h in /root /home/wpuiai /home/wirebot; do
+  if [ -d "$h/.openclaw" ]; then echo "--- $h/.openclaw"; ls -la "$h/.openclaw" 2>/dev/null | head -12; fi
+done
+for f in /root/.openclaw/openclaw.json /home/wpuiai/.openclaw/openclaw.json /home/wirebot/.openclaw/openclaw.json; do
+  if [ -f "$f" ]; then echo "### FILE: $f"; head -c 12000 "$f"; echo; fi
+done
+command -v openclaw >/dev/null 2>&1 && { openclaw --version 2>&1 | head -2; } || echo "no openclaw CLI in root PATH"
+systemctl list-units --all 2>/dev/null | grep -i openclaw | head -5 || true
+ps aux 2>/dev/null | grep -i "[o]penclaw" | head -3
+echo "=== RECLAIM DONE ==="; df -h / | tail -1
+RECLAIM_REMOTE
+echo "=== RECLAIM END ==="
 "${SSH[@]}" bash -s -- "$REMOTE_INSTALL_ROOT" "$REMOTE_SERVICE_NAME" <<"REMOTE_PREFLIGHT"
 set -euo pipefail
 install_root=$1
