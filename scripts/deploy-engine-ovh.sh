@@ -85,17 +85,29 @@ echo "--- state dir listing"
 ls -la /data/wirebot/users/verious/ 2>/dev/null | head -15
 echo "--- config BEFORE ($CFG)"
 cat "$CFG" 2>/dev/null || echo "FILE MISSING"
-echo "--- apply: primary=openai/gpt-6.3-astra thinking=high"
+echo "--- apply: primary=openai/gpt-6.3-astra thinking=high (defaults + verious agent entry)"
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 cp -a "$CFG" "$CFG.bak-pre-astra-$STAMP" 2>/dev/null || true
 python3 - <<'PYEOF'
 import json
 p = '/data/wirebot/users/verious/openclaw.json'
 d = json.load(open(p))
+MODEL = 'openai/gpt-6.3-astra'
+# defaults level (agents without their own override, e.g. wire-coach)
 a = d.setdefault('agents', {}).setdefault('defaults', {})
-a.setdefault('model', {})['primary'] = 'openai/gpt-6.3-astra'
-m = a.setdefault('models', {}).setdefault('openai/gpt-6.3-astra', {})
+a.setdefault('model', {})['primary'] = MODEL
+m = a.setdefault('models', {}).setdefault(MODEL, {})
 m.setdefault('params', {})['thinking'] = 'high'
+# agent level: the 'verious' (Wirebot) entry carries its own model override —
+# this is the EFFECTIVE main model for the bound Discord agent
+entries = d.setdefault('agents', {}).setdefault('entries', {})
+v = entries.setdefault('verious', {})
+vm = v.setdefault('model', {})
+vm['primary'] = MODEL
+v['thinkingDefault'] = 'high'
+vmm = v.setdefault('models', {}).setdefault(MODEL, {})
+vmm.setdefault('agentRuntime', {'id': 'openclaw'})
+vmm.setdefault('params', {})['thinking'] = 'high'
 json.dump(d, open(p, 'w'), indent=2)
 print('config updated:', p)
 PYEOF
@@ -120,7 +132,10 @@ fi
 df -h / | tail -1
 echo "=== OPENCLAW SWITCH V2 DONE ==="
 OC2_REMOTE
-echo "=== OPENCLAW SWITCH V2 END ==="set -euo pipefail
+echo "=== OPENCLAW SWITCH V2 END ==="
+
+"${SSH[@]}" bash -s -- "$REMOTE_INSTALL_ROOT" "$REMOTE_SERVICE_NAME" <<"REMOTE_PREFLIGHT"
+set -euo pipefail
 install_root=$1
 service_name=$2
 test -d "$install_root"
