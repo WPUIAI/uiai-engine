@@ -129,67 +129,7 @@ fi
 df -h / | tail -1
 echo "=== MC2 VERDICT DONE ==="
 EV7_REMOTE
-echo "=== MC2 VERDICT END ==="# --- TEMP compact + model-check (branch feat/ovh-cleanup) ---
-echo "=== COMPACT+MODELCHECK START ==="; date -u
-"${SSH[@]}" bash -s <<'EV6_REMOTE' || echo "EV6_NOTE: compact/modelcheck failed (continuing deploy)"
-set -u
-NODEBIN=$(ls -d /home/wirebot/.nvm/versions/node/*/bin 2>/dev/null | tail -1)
-OCENV="env PATH=$NODEBIN:/usr/local/bin:/usr/bin:/bin OPENCLAW_STATE_DIR=/data/wirebot/users/verious OPENCLAW_CONFIG_PATH=/data/wirebot/users/verious/openclaw.json"
-KEY=agent:verious:discord:channel:1521573237585215558
-echo "--- sessions compact --help"
-runuser -u wirebot -- $OCENV bash -c 'timeout 30 openclaw sessions compact --help 2>&1 | head -18' || true
-echo "--- compact $KEY"
-runuser -u wirebot -- $OCENV bash -c "timeout 120 openclaw sessions compact $KEY 2>&1 | tail -6" || echo "compact attempt 1 FAILED"
-echo "--- session state after compact"
-runuser -u wirebot -- $OCENV bash -c 'timeout 40 openclaw sessions list --json --limit 3 2>/dev/null' | python3 -c "
-import json,sys
-try:
-    d=json.load(sys.stdin)
-    items=d if isinstance(d,list) else d.get('sessions',d.get('items',[]))
-    for s in items[:3]:
-        if isinstance(s,dict): print({k:s.get(k) for k in ('key','model','thinkingLevel','tokens') if k in s})
-except Exception as e: print('parse err', e)"
-echo "--- resend model check via chat.send"
-NODE=$(ls -d /home/wirebot/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)
-cat > /tmp/oc-ws-send2.mjs <<'JSEOF'
-const TOKEN = '88f4cdab-357a-464f-b68d-ebec3ddd2531';
-const ws = new WebSocket('ws://127.0.0.1:18789/');
-let seq = 0; const pending = new Map(); let hello = false;
-function rpc(method, params) {
-  return new Promise((resolve, reject) => {
-    const id = 'r' + (++seq);
-    pending.set(id, resolve);
-    ws.send(JSON.stringify({ type: 'req', id, method, params: params || {} }));
-    setTimeout(() => { if (pending.has(id)) { pending.delete(id); reject(new Error('timeout ' + method)); } }, 10000);
-  });
-}
-ws.onmessage = (ev) => {
-  let m; try { m = JSON.parse(ev.data); } catch { return; }
-  if (m.type === 'event' && m.event === 'connect.challenge') {
-    ws.send(JSON.stringify({ type: 'req', id: 'c0', method: 'connect', params: {
-      minProtocol: 4, maxProtocol: 4,
-      client: { id: 'cli', version: '2026.12.4', platform: 'linux', mode: 'cli' },
-      role: 'operator', scopes: ['operator.read', 'operator.write', 'operator.admin'],
-      auth: { token: TOKEN } } }));
-  } else if (m.type === 'res' && m.id === 'c0') { hello = m.ok; }
-  else if (m.type === 'res' && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
-};
-ws.onerror = (e) => console.log('WS ERROR:', String(e && e.message || e).slice(0, 150));
-setTimeout(async () => {
-  if (!hello) { console.log('NOT CONNECTED'); process.exit(1); }
-  const r = await rpc('chat.send', { sessionKey: 'agent:verious:discord:channel:1521573237585215558', message: '[model-check] In one short line, state your current model and thinking level.', idempotencyKey: 'modelcheck2-' + Date.now() });
-  console.log('chat.send =>', JSON.stringify(r).slice(0, 400));
-  process.exit(0);
-}, 3000);
-JSEOF
-"$NODE" /tmp/oc-ws-send2.mjs 2>&1 | head -5
-echo "--- wait for turn, then evidence"
-sleep 50
-journalctl -u openclaw-gateway.service --since "-3 min" --no-pager 2>/dev/null | grep -E "modelcheck2|admitted provider attempt|run agent end|compact" | tail -10
-df -h / | tail -1
-echo "=== COMPACT+MODELCHECK DONE ==="
-EV6_REMOTE
-echo "=== COMPACT+MODELCHECK END ==="
+echo "=== MC2 VERDICT END ==="
 "${SSH[@]}" bash -s -- "$REMOTE_INSTALL_ROOT" "$REMOTE_SERVICE_NAME" <<"REMOTE_PREFLIGHT"
 set -euo pipefail
 install_root=$1
