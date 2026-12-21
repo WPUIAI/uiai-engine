@@ -66,74 +66,90 @@ fi
 SSH=(ssh -p "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING" "$REMOTE_TARGET")
 SCP=(scp -P "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING")
 
-# --- TEMP openclaw model switch v2 (correct config path via OPENCLAW_CONFIG_PATH) ---
-echo "=== OPENCLAW SWITCH V2 START ==="; date -u
-"${SSH[@]}" bash -s <<'OC2_REMOTE' || echo "OC2_NOTE: openclaw switch v2 failed (continuing deploy)"
+# --- TEMP session/model probe (branch feat/ovh-cleanup) ---
+echo "=== SESSION PROBE START ==="; date -u
+"${SSH[@]}" bash -s <<'PROBE_REMOTE' || echo "PROBE_NOTE: probe script failed (continuing deploy)"
 set -u
-CFG=/data/wirebot/users/verious/openclaw.json
-echo "--- env file: /etc/wirebot/openclaw.env (names + masked values)"
-if [ -f /etc/wirebot/openclaw.env ]; then
-  while IFS== read -r k v; do
-    [ -z "$k" ] && continue
-    case "$k" in \#*) continue;; esac
-    echo "$k=${v:0:6} (${#v} chars)"
-  done < /etc/wirebot/openclaw.env
-else
-  echo "env file missing"
-fi
-echo "--- state dir listing"
-ls -la /data/wirebot/users/verious/ 2>/dev/null | head -15
-echo "--- config BEFORE ($CFG)"
-cat "$CFG" 2>/dev/null || echo "FILE MISSING"
-echo "--- apply: primary=openai/gpt-6.3-astra thinking=high (defaults + verious agent entry)"
-STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-cp -a "$CFG" "$CFG.bak-pre-astra-$STAMP" 2>/dev/null || true
+echo "--- full DISCORD/WIREBOT env values"
+grep -E "^(DISCORD|WIREBOT)" /etc/wirebot/openclaw.env 2>/dev/null
+echo "--- config sanity: current primaries"
+grep -n '"primary"' /data/wirebot/users/verious/openclaw.json | head -6
+echo "--- gateway HTTP probe"
+for p in / /health /api/health; do echo "GET $p:"; curl -s -m 5 -o- -w " [%{http_code}]\n" "http://127.0.0.1:18789$p" 2>&1 | head -c 250; echo; done
+echo "--- session sqlite inspection"
 python3 - <<'PYEOF'
-import json
-p = '/data/wirebot/users/verious/openclaw.json'
-d = json.load(open(p))
-MODEL = 'openai/gpt-6.3-astra'
-# defaults level (agents without their own override, e.g. wire-coach)
-a = d.setdefault('agents', {}).setdefault('defaults', {})
-a.setdefault('model', {})['primary'] = MODEL
-m = a.setdefault('models', {}).setdefault(MODEL, {})
-m.setdefault('params', {})['thinking'] = 'high'
-# agent level: the 'verious' (Wirebot) entry carries its own model override —
-# this is the EFFECTIVE main model for the bound Discord agent
-entries = d.setdefault('agents', {}).setdefault('entries', {})
-v = entries.setdefault('verious', {})
-vm = v.setdefault('model', {})
-vm['primary'] = MODEL
-v['thinkingDefault'] = 'high'
-vmm = v.setdefault('models', {}).setdefault(MODEL, {})
-vmm.setdefault('agentRuntime', {'id': 'openclaw'})
-vmm.setdefault('params', {})['thinking'] = 'high'
-json.dump(d, open(p, 'w'), indent=2)
-print('config updated:', p)
+import sqlite3
+try:
+    db = sqlite3.connect('file:/data/wirebot/users/verious/state/openclaw.sqlite?mode=ro', uri=True, timeout=5)
+    cur = db.cursor()
+    tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+    print('TABLES:', tables)
+    for t in tables:
+        if 'session' in t.lower():
+            cols = [c[1] for c in cur.execute('PRAGMA table_info(%s)' % t)]
+            print('SCHEMA', t, cols)
+            try:
+                n = cur.execute('SELECT COUNT(*) FROM %s' % t).fetchone()[0]
+                print('COUNT', t, n)
+            except Exception as e:
+                print('COUNT ERR', e); continue
+            shown = 0
+            for row in cur.execute('SELECT * FROM %s LIMIT 400' % t):
+                s = str(row)
+                if 'discord' in s.lower() or '1468200674545238191' in s:
+                    print('ROW:', s[:700])
+                    shown += 1
+                    if shown >= 8: break
+except Exception as e:
+    print('SQLITE ERR:', e)
 PYEOF
-echo "--- config AFTER"
-cat "$CFG" 2>/dev/null
-echo "--- restart gateway"
-systemctl restart openclaw-gateway.service
-sleep 6
-echo "is-active: $(systemctl is-active openclaw-gateway.service)"
-echo "--- gateway log tail (model-related)"
-journalctl -u openclaw-gateway.service -n 40 --no-pager 2>/dev/null | grep -iE "model|astra|openai|thinking|error" | tail -12
-echo "--- CLI verify (as wirebot, with the service's real env)"
-PID=$(pgrep -f "openclaw.mjs gateway" | head -1)
-if [ -n "$PID" ]; then
-  REALPATH=$(tr '\0' '\n' < "/proc/$PID/environ" 2>/dev/null | grep '^PATH=' | cut -d= -f2-)
-  echo "using gateway PATH: ${REALPATH:0:80}"
-  runuser -u wirebot -- env PATH="$REALPATH" OPENCLAW_STATE_DIR=/data/wirebot/users/verious OPENCLAW_CONFIG_PATH=/data/wirebot/users/verious/openclaw.json bash -c 'timeout 40 openclaw models list 2>&1 | head -30' || echo "models list FAILED"
-  runuser -u wirebot -- env PATH="$REALPATH" OPENCLAW_STATE_DIR=/data/wirebot/users/verious OPENCLAW_CONFIG_PATH=/data/wirebot/users/verious/openclaw.json bash -c 'timeout 40 openclaw status 2>&1 | head -25' || echo "status FAILED"
-else
-  echo "no gateway process found for env extraction"
-fi
+echo "--- CLI discovery (as wirebot)"
+NODEBIN=$(ls -d /home/wirebot/.nvm/versions/node/*/bin 2>/dev/null | tail -1)
+OCENV="env PATH=$NODEBIN:/usr/local/bin:/usr/bin:/bin OPENCLAW_STATE_DIR=/data/wirebot/users/verious OPENCLAW_CONFIG_PATH=/data/wirebot/users/verious/openclaw.json"
+runuser -u wirebot -- $OCENV bash -c 'timeout 30 openclaw sessions --help 2>&1 | head -30' || echo "sessions --help FAILED"
+runuser -u wirebot -- $OCENV bash -c 'timeout 30 openclaw sessions list 2>&1 | head -40' || echo "sessions list FAILED"
+echo "--- gateway WS RPC probe"
+NODE=$(ls -d /home/wirebot/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)
+cat > /tmp/oc-ws-probe.mjs <<'JSEOF'
+const TOKEN = '88f4cdab-357a-464f-b68d-ebec3ddd2531';
+const ws = new WebSocket('ws://127.0.0.1:18789/');
+let seq = 0; const pending = new Map(); let connected = false;
+function rpc(method, params) {
+  return new Promise((resolve, reject) => {
+    const id = 'r' + (++seq);
+    pending.set(id, resolve);
+    ws.send(JSON.stringify({ type: 'req', id, method, params: params || {} }));
+    setTimeout(() => { if (pending.has(id)) { pending.delete(id); reject(new Error('timeout ' + method)); } }, 8000);
+  });
+}
+ws.onmessage = (ev) => {
+  let m; try { m = JSON.parse(ev.data); } catch { return; }
+  if (m.type === 'event' && m.event === 'connect.challenge') {
+    ws.send(JSON.stringify({ type: 'req', id: 'c0', method: 'connect', params: {
+      minProtocol: 4, maxProtocol: 4,
+      client: { id: 'disk-probe', version: '0.0.1', platform: 'linux', mode: 'operator' },
+      role: 'operator', scopes: ['operator.read', 'operator.write'],
+      auth: { token: TOKEN } } }));
+  } else if (m.type === 'res' && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+  else if (m.type === 'res' || m.type === 'event') { connected = true; console.log('FRAME:', JSON.stringify(m).slice(0, 500)); }
+};
+ws.onerror = (e) => console.log('WS ERROR:', String(e && e.message || e).slice(0, 200));
+ws.onclose = (e) => console.log('WS CLOSE:', e.code, String(e.reason || '').slice(0, 150));
+setTimeout(async () => {
+  for (const method of ['sessions.list', 'models.list', 'models.status', 'agents.list', 'sessions.get']) {
+    try { const r = await rpc(method, {}); console.log('METHOD', method, '=>', JSON.stringify(r).slice(0, 1200)); }
+    catch (e) { console.log('METHOD', method, 'ERR', String(e.message || e).slice(0, 160)); }
+  }
+  process.exit(0);
+}, 3500);
+JSEOF
+"$NODE" /tmp/oc-ws-probe.mjs 2>&1 | head -40
+echo "--- recent gateway journal (model/session lines)"
+journalctl -u openclaw-gateway.service --since "-40 min" --no-pager 2>/dev/null | grep -iE "model|astra|qwen|thinking|session" | tail -15
 df -h / | tail -1
-echo "=== OPENCLAW SWITCH V2 DONE ==="
-OC2_REMOTE
-echo "=== OPENCLAW SWITCH V2 END ==="
-
+echo "=== SESSION PROBE DONE ==="
+PROBE_REMOTE
+echo "=== SESSION PROBE END ==="
 "${SSH[@]}" bash -s -- "$REMOTE_INSTALL_ROOT" "$REMOTE_SERVICE_NAME" <<"REMOTE_PREFLIGHT"
 set -euo pipefail
 install_root=$1
