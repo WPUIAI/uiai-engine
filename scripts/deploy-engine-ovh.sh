@@ -65,31 +65,7 @@ if [[ -n "$REMOTE_USER" ]]; then
 fi
 SSH=(ssh -p "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING" "$REMOTE_TARGET")
 SCP=(scp -P "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING")
-# --- TEMP reply-text dump (branch feat/ovh-cleanup) ---
-echo "=== REPLYDUMP START ==="; date -u
-"${SSH[@]}" bash -s <<'EV9_REMOTE' || echo "EV9_NOTE: replydump failed (continuing deploy)"
-set -u
-NODE=$(ls -d /home/wirebot/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)
-"$NODE" -e '
-const { DatabaseSync } = require("node:sqlite");
-const zlib = require("node:zlib");
-const db = new DatabaseSync("/data/wirebot/users/verious/agents/verious/agent/openclaw-agent.sqlite", { readOnly: true });
-const rows = db.prepare("SELECT seq, event_json, event_zstd FROM transcript_events WHERE session_id=? AND seq BETWEEN 17524 AND 17532 ORDER BY seq").all("2c60bed9-4dde-4864-a6cb-eb4dfc02e9e7");
-for (const r of rows) {
-  let txt = r.event_json;
-  if (!txt && r.event_zstd) {
-    try { txt = zlib.zstdDecompressSync(Buffer.from(r.event_zstd)).toString("utf8"); } catch (e) { txt = "<zstd decode failed: " + e.message + ">"; }
-  }
-  console.log("=== seq " + r.seq + " ===");
-  console.log((txt || "<null>").slice(0, 1100));
-}
-' 2>&1 | head -60
-echo "--- journal 01:43-01:50 discord/errors"
-journalctl -u openclaw-gateway.service --since "2026-12-21 01:43:00" --until "2026-12-21 01:50:00" --no-pager 2>/dev/null | grep -iE "discord|deliver|post|error|abort|suppress|silent|empty" | grep -viE "healthcheck" | tail -20 | cut -c1-240
-df -h / | tail -1
-echo "=== REPLYDUMP DONE ==="
-EV9_REMOTE
-echo "=== REPLYDUMP END ==="
+
 "${SSH[@]}" bash -s -- "$REMOTE_INSTALL_ROOT" "$REMOTE_SERVICE_NAME" <<"REMOTE_PREFLIGHT"
 set -euo pipefail
 install_root=$1
