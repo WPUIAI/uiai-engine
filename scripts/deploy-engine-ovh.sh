@@ -66,36 +66,15 @@ fi
 SSH=(ssh -p "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING" "$REMOTE_TARGET")
 SCP=(scp -P "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING")
 
-# --- TEMP session model evidence (branch feat/ovh-cleanup) ---
-echo "=== MODEL EVIDENCE START ==="; date -u
-"${SSH[@]}" bash -s <<'EV_REMOTE' || echo "EV_NOTE: evidence script failed (continuing deploy)"
+# --- TEMP turn evidence + WS RPC v3 (branch feat/ovh-cleanup) ---
+echo "=== TURN EVIDENCE START ==="; date -u
+"${SSH[@]}" bash -s <<'EV2_REMOTE' || echo "EV2_NOTE: evidence v2 failed (continuing deploy)"
 set -u
-NODEBIN=$(ls -d /home/wirebot/.nvm/versions/node/*/bin 2>/dev/null | tail -1)
-OCENV="env PATH=$NODEBIN:/usr/local/bin:/usr/bin:/bin OPENCLAW_STATE_DIR=/data/wirebot/users/verious OPENCLAW_CONFIG_PATH=/data/wirebot/users/verious/openclaw.json"
-echo "--- sessions list --json (recent, key fields)"
-runuser -u wirebot -- $OCENV bash -c 'timeout 40 openclaw sessions list --json --limit 12 2>/dev/null' > /tmp/sessions.json || echo "sessions json FAILED"
-python3 - <<'PYEOF'
-import json
-try:
-    d = json.load(open('/tmp/sessions.json'))
-except Exception as e:
-    print('json parse err:', e); raise SystemExit
-items = d if isinstance(d, list) else d.get('sessions', d.get('items', []))
-for s in items[:12]:
-    if not isinstance(s, dict): continue
-    keys = {k: s.get(k) for k in ('key','sessionKey','kind','model','lastModel','thinking','thinkingLevel','updatedAt','updated_at','tokens') if k in s}
-    print(json.dumps(keys)[:400])
-PYEOF
-echo "--- journal: model/turn evidence last 2h"
-journalctl -u openclaw-gateway.service --since "-2 hours" --no-pager 2>/dev/null | grep -iE "astra|qwen|model=|model:|reasoning.effort|thinking" | grep -viE "models.list|catalog" | tail -20
-echo "--- codex-side config"
-ls /home/wirebot/.codex/ 2>/dev/null | head -8
-grep -iE "model|reasoning|effort" /home/wirebot/.codex/config.toml 2>/dev/null | head -10
-ls /data/wirebot/users/verious/.codex/ 2>/dev/null | head -8
-grep -iE "model|reasoning|effort" /data/wirebot/users/verious/.codex/config.toml 2>/dev/null | head -10
-echo "--- WS RPC probe v2 (client.id=cli)"
+echo "--- per-turn model evidence (run agent end + agent model lines, last 3h)"
+journalctl -u openclaw-gateway.service --since "-3 hours" --no-pager 2>/dev/null | grep -E "embedded run agent end|agent model:" | tail -25
+echo "--- WS RPC probe v3 (mode=cli) with method discovery + send attempts"
 NODE=$(ls -d /home/wirebot/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)
-cat > /tmp/oc-ws-probe2.mjs <<'JSEOF'
+cat > /tmp/oc-ws-probe3.mjs <<'JSEOF'
 const TOKEN = '88f4cdab-357a-464f-b68d-ebec3ddd2531';
 const ws = new WebSocket('ws://127.0.0.1:18789/');
 let seq = 0; const pending = new Map();
@@ -112,28 +91,39 @@ ws.onmessage = (ev) => {
   if (m.type === 'event' && m.event === 'connect.challenge') {
     ws.send(JSON.stringify({ type: 'req', id: 'c0', method: 'connect', params: {
       minProtocol: 4, maxProtocol: 4,
-      client: { id: 'cli', version: '2026.12.4', platform: 'linux', mode: 'operator' },
+      client: { id: 'cli', version: '2026.12.4', platform: 'linux', mode: 'cli' },
       role: 'operator', scopes: ['operator.read', 'operator.write'],
       auth: { token: TOKEN } } }));
   } else if (m.type === 'res' && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
   else if (m.type === 'res' || m.type === 'event') { console.log('FRAME:', JSON.stringify(m).slice(0, 300)); }
 };
 ws.onerror = (e) => console.log('WS ERROR:', String(e && e.message || e).slice(0, 150));
-ws.onclose = (e) => console.log('WS CLOSE:', e.code, String(e.reason || '').slice(0, 200));
+ws.onclose = (e) => console.log('WS CLOSE:', e.code, String(e.reason || '').slice(0, 250));
+const KEY = 'agent:verious:discord:channel:1521573237585215558';
 setTimeout(async () => {
-  for (const [method, params] of [['sessions.list', {}], ['models.list', {}], ['sessions.send', { sessionKey: 'agent:verious:discord:channel:1521573237585215558', message: '[model-probe] reply with exactly: PONG-ASTRA' }]]) {
-    try { const r = await rpc(method, params); console.log('METHOD', method, '=>', JSON.stringify(r).slice(0, 1500)); }
-    catch (e) { console.log('METHOD', method, 'ERR', String(e.message || e).slice(0, 160)); }
+  const attempts = [
+    ['sessions.list', {}],
+    ['system.describe', {}],
+    ['rpc.listMethods', {}],
+    ['methods.list', {}],
+    ['sessions.send', { sessionKey: KEY, message: '/think high' }],
+    ['sessions.send', { key: KEY, text: '/think high' }],
+    ['chat.send', { sessionKey: KEY, message: '/think high' }],
+    ['sessions.message', { sessionKey: KEY, message: '/think high' }],
+    ['sessions.patch', { sessionKey: KEY, thinkingLevel: 'high' }],
+  ];
+  for (const [method, params] of attempts) {
+    try { const r = await rpc(method, params); console.log('METHOD', method, JSON.stringify(params).slice(0, 80), '=>', JSON.stringify(r).slice(0, 900)); }
+    catch (e) { console.log('METHOD', method, JSON.stringify(params).slice(0, 80), 'ERR', String(e.message || e).slice(0, 200)); }
   }
   process.exit(0);
 }, 3000);
 JSEOF
-"$NODE" /tmp/oc-ws-probe2.mjs 2>&1 | head -30
+"$NODE" /tmp/oc-ws-probe3.mjs 2>&1 | head -40
 df -h / | tail -1
-echo "=== MODEL EVIDENCE DONE ==="
-EV_REMOTE
-echo "=== MODEL EVIDENCE END ===""${SSH[@]}" bash -s -- "$REMOTE_INSTALL_ROOT" "$REMOTE_SERVICE_NAME" <<"REMOTE_PREFLIGHT"
-set -euo pipefail
+echo "=== TURN EVIDENCE DONE ==="
+EV2_REMOTE
+echo "=== TURN EVIDENCE END ==="set -euo pipefail
 install_root=$1
 service_name=$2
 test -d "$install_root"
