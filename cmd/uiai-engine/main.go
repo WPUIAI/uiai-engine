@@ -19,7 +19,7 @@ import (
 
 // version is the canonical in-source release identity; scripts/stamp-uiai-version.py
 // and the preflight version-surface gate parse this literal.
-var version = "2.0.68"
+var version = "2.0.69"
 
 func main() {
 	// Without a release ldflags stamp, buildinfo must still report the true
