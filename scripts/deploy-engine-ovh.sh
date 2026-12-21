@@ -66,12 +66,15 @@ fi
 SSH=(ssh -p "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING" "$REMOTE_TARGET")
 SCP=(scp -P "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING")
 
-# --- TEMP think-high apply via WS RPC v4 (branch feat/ovh-cleanup) ---
-echo "=== THINK-HIGH APPLY START ==="; date -u
-"${SSH[@]}" bash -s <<'EV3_REMOTE' || echo "EV3_NOTE: apply v3 failed (continuing deploy)"
+# --- TEMP sessions.patch thinking=high (branch feat/ovh-cleanup) ---
+echo "=== PATCH THINKING START ==="; date -u
+"${SSH[@]}" bash -s <<'EV4_REMOTE' || echo "EV4_NOTE: patch run failed (continuing deploy)"
 set -u
+echo "--- journal: thinkhigh runs + recent provider admissions (last 30m)"
+journalctl -u openclaw-gateway.service --since "-30 min" --no-pager 2>/dev/null | grep -E "thinkhigh|admitted provider attempt|run agent end" | tail -15
+echo "--- WS: sessions.patch attempts"
 NODE=$(ls -d /home/wirebot/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)
-cat > /tmp/oc-ws-probe4.mjs <<'JSEOF'
+cat > /tmp/oc-ws-patch.mjs <<'JSEOF'
 const TOKEN = '88f4cdab-357a-464f-b68d-ebec3ddd2531';
 const ws = new WebSocket('ws://127.0.0.1:18789/');
 let seq = 0; const pending = new Map(); let hello = false;
@@ -80,7 +83,7 @@ function rpc(method, params) {
     const id = 'r' + (++seq);
     pending.set(id, resolve);
     ws.send(JSON.stringify({ type: 'req', id, method, params: params || {} }));
-    setTimeout(() => { if (pending.has(id)) { pending.delete(id); reject(new Error('timeout ' + method)); } }, 12000);
+    setTimeout(() => { if (pending.has(id)) { pending.delete(id); reject(new Error('timeout ' + method)); } }, 10000);
   });
 }
 ws.onmessage = (ev) => {
@@ -91,9 +94,8 @@ ws.onmessage = (ev) => {
       client: { id: 'cli', version: '2026.12.4', platform: 'linux', mode: 'cli' },
       role: 'operator', scopes: ['operator.read', 'operator.write', 'operator.admin'],
       auth: { token: TOKEN } } }));
-  } else if (m.type === 'res' && m.id === 'c0') {
-    hello = m.ok; console.log('HELLO:', m.ok ? 'ok' : JSON.stringify(m.error).slice(0, 200));
-  } else if (m.type === 'res' && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+  } else if (m.type === 'res' && m.id === 'c0') { hello = m.ok; }
+  else if (m.type === 'res' && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
 };
 ws.onerror = (e) => console.log('WS ERROR:', String(e && e.message || e).slice(0, 150));
 ws.onclose = (e) => console.log('WS CLOSE:', e.code, String(e.reason || '').slice(0, 200));
@@ -104,43 +106,43 @@ const KEYS = [
 ];
 setTimeout(async () => {
   if (!hello) { console.log('NOT CONNECTED'); process.exit(1); }
-  try {
-    const lm = await rpc('rpc.listMethods', {});
-    if (lm.ok) {
-      const s = JSON.stringify(lm.payload);
-      const names = s.match(/"[a-z]+\.[a-zA-Z.]+"/g) || [];
-      console.log('METHODS:', [...new Set(names)].join(', ').slice(0, 1500));
-    } else console.log('rpc.listMethods ERR:', JSON.stringify(lm.error).slice(0, 200));
-  } catch (e) { console.log('rpc.listMethods EXC:', String(e.message || e).slice(0, 120)); }
+  const shapes = [
+    (k) => ['sessions.patch', { sessionKey: k, thinkingLevel: 'high' }],
+    (k) => ['sessions.patch', { sessionKey: k, thinking: 'high' }],
+    (k) => ['sessions.patch', { key: k, thinkingLevel: 'high' }],
+    (k) => ['sessions.patch', { sessionKey: k, patch: { thinkingLevel: 'high' } }],
+    (k) => ['sessions.patch', { sessionKey: k, set: { thinkingLevel: 'high' } }],
+  ];
   for (const key of KEYS) {
-    try {
-      const r = await rpc('chat.send', { sessionKey: key, message: '/think high', idempotencyKey: 'thinkhigh-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) });
-      console.log('chat.send', key.split(':').slice(-1)[0], '=>', JSON.stringify(r).slice(0, 700));
-    } catch (e) { console.log('chat.send', key, 'ERR', String(e.message || e).slice(0, 200)); }
-    await new Promise(res => setTimeout(res, 1500));
+    let done = false;
+    for (const shape of shapes) {
+      const [method, params] = shape(key);
+      try {
+        const r = await rpc(method, params);
+        if (r.ok) { console.log('PATCH OK', key.split(':').slice(-1)[0], JSON.stringify(params).slice(0, 100), '=>', JSON.stringify(r.payload).slice(0, 400)); done = true; break; }
+        console.log('PATCH ERR', key.split(':').slice(-1)[0], JSON.stringify(params).slice(0, 90), '=>', JSON.stringify(r.error).slice(0, 220));
+      } catch (e) { console.log('PATCH EXC', String(e.message || e).slice(0, 100)); }
+    }
+    if (!done) console.log('PATCH ALL SHAPES FAILED for', key);
   }
-  try {
-    const sl = await rpc('sessions.list', {});
-    if (sl.ok) {
-      const s = JSON.stringify(sl.payload);
-      for (const key of KEYS) {
-        const i = s.indexOf(key);
-        console.log('AFTER', key.split(':').slice(-1)[0], ':', i >= 0 ? s.slice(i, i + 260) : 'not in list');
-      }
-    } else console.log('sessions.list ERR:', JSON.stringify(sl.error).slice(0, 200));
-  } catch (e) { console.log('sessions.list EXC:', String(e.message || e).slice(0, 120)); }
   process.exit(0);
 }, 3000);
 JSEOF
-"$NODE" /tmp/oc-ws-probe4.mjs 2>&1 | head -30
-echo "--- gateway journal after sends (think/directive lines)"
-sleep 3
-journalctl -u openclaw-gateway.service --since "-3 min" --no-pager 2>/dev/null | grep -iE "think|directive|chat.send|astra" | tail -10
+"$NODE" /tmp/oc-ws-patch.mjs 2>&1 | head -30
+echo "--- CLI verify: sessions thinkingLevel"
+NODEBIN=$(ls -d /home/wirebot/.nvm/versions/node/*/bin 2>/dev/null | tail -1)
+runuser -u wirebot -- env PATH=$NODEBIN:/usr/local/bin:/usr/bin:/bin OPENCLAW_STATE_DIR=/data/wirebot/users/verious OPENCLAW_CONFIG_PATH=/data/wirebot/users/verious/openclaw.json bash -c 'timeout 40 openclaw sessions list --json --limit 6 2>/dev/null' | python3 -c "
+import json,sys
+try:
+    d=json.load(sys.stdin)
+    items=d if isinstance(d,list) else d.get('sessions',d.get('items',[]))
+    for s in items[:6]:
+        if isinstance(s,dict): print({k:s.get(k) for k in ('key','model','thinkingLevel','updatedAt') if k in s})
+except Exception as e: print('parse err', e)"
 df -h / | tail -1
-echo "=== THINK-HIGH APPLY DONE ==="
-EV3_REMOTE
-echo "=== THINK-HIGH APPLY END ==="install_root=$1
-service_name=$2
+echo "=== PATCH THINKING DONE ==="
+EV4_REMOTE
+echo "=== PATCH THINKING END ==="service_name=$2
 test -d "$install_root"
 systemctl status "$service_name" --no-pager >/dev/null
 echo remote_preflight_ok
