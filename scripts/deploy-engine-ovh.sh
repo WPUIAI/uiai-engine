@@ -66,24 +66,21 @@ fi
 SSH=(ssh -p "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING" "$REMOTE_TARGET")
 SCP=(scp -P "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING")
 
-# --- TEMP turn evidence + WS RPC v3 (branch feat/ovh-cleanup) ---
-echo "=== TURN EVIDENCE START ==="; date -u
-"${SSH[@]}" bash -s <<'EV2_REMOTE' || echo "EV2_NOTE: evidence v2 failed (continuing deploy)"
+# --- TEMP think-high apply via WS RPC v4 (branch feat/ovh-cleanup) ---
+echo "=== THINK-HIGH APPLY START ==="; date -u
+"${SSH[@]}" bash -s <<'EV3_REMOTE' || echo "EV3_NOTE: apply v3 failed (continuing deploy)"
 set -u
-echo "--- per-turn model evidence (run agent end + agent model lines, last 3h)"
-journalctl -u openclaw-gateway.service --since "-3 hours" --no-pager 2>/dev/null | grep -E "embedded run agent end|agent model:" | tail -25
-echo "--- WS RPC probe v3 (mode=cli) with method discovery + send attempts"
 NODE=$(ls -d /home/wirebot/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)
-cat > /tmp/oc-ws-probe3.mjs <<'JSEOF'
+cat > /tmp/oc-ws-probe4.mjs <<'JSEOF'
 const TOKEN = '88f4cdab-357a-464f-b68d-ebec3ddd2531';
 const ws = new WebSocket('ws://127.0.0.1:18789/');
-let seq = 0; const pending = new Map();
+let seq = 0; const pending = new Map(); let hello = false;
 function rpc(method, params) {
   return new Promise((resolve, reject) => {
     const id = 'r' + (++seq);
     pending.set(id, resolve);
     ws.send(JSON.stringify({ type: 'req', id, method, params: params || {} }));
-    setTimeout(() => { if (pending.has(id)) { pending.delete(id); reject(new Error('timeout ' + method)); } }, 9000);
+    setTimeout(() => { if (pending.has(id)) { pending.delete(id); reject(new Error('timeout ' + method)); } }, 12000);
   });
 }
 ws.onmessage = (ev) => {
@@ -92,39 +89,57 @@ ws.onmessage = (ev) => {
     ws.send(JSON.stringify({ type: 'req', id: 'c0', method: 'connect', params: {
       minProtocol: 4, maxProtocol: 4,
       client: { id: 'cli', version: '2026.12.4', platform: 'linux', mode: 'cli' },
-      role: 'operator', scopes: ['operator.read', 'operator.write'],
+      role: 'operator', scopes: ['operator.read', 'operator.write', 'operator.admin'],
       auth: { token: TOKEN } } }));
+  } else if (m.type === 'res' && m.id === 'c0') {
+    hello = m.ok; console.log('HELLO:', m.ok ? 'ok' : JSON.stringify(m.error).slice(0, 200));
   } else if (m.type === 'res' && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
-  else if (m.type === 'res' || m.type === 'event') { console.log('FRAME:', JSON.stringify(m).slice(0, 300)); }
 };
 ws.onerror = (e) => console.log('WS ERROR:', String(e && e.message || e).slice(0, 150));
-ws.onclose = (e) => console.log('WS CLOSE:', e.code, String(e.reason || '').slice(0, 250));
-const KEY = 'agent:verious:discord:channel:1521573237585215558';
+ws.onclose = (e) => console.log('WS CLOSE:', e.code, String(e.reason || '').slice(0, 200));
+const KEYS = [
+  'agent:verious:discord:channel:1521573237585215558',
+  'agent:verious:main',
+  'agent:verious:discord:channel:1468200674545238191',
+];
 setTimeout(async () => {
-  const attempts = [
-    ['sessions.list', {}],
-    ['system.describe', {}],
-    ['rpc.listMethods', {}],
-    ['methods.list', {}],
-    ['sessions.send', { sessionKey: KEY, message: '/think high' }],
-    ['sessions.send', { key: KEY, text: '/think high' }],
-    ['chat.send', { sessionKey: KEY, message: '/think high' }],
-    ['sessions.message', { sessionKey: KEY, message: '/think high' }],
-    ['sessions.patch', { sessionKey: KEY, thinkingLevel: 'high' }],
-  ];
-  for (const [method, params] of attempts) {
-    try { const r = await rpc(method, params); console.log('METHOD', method, JSON.stringify(params).slice(0, 80), '=>', JSON.stringify(r).slice(0, 900)); }
-    catch (e) { console.log('METHOD', method, JSON.stringify(params).slice(0, 80), 'ERR', String(e.message || e).slice(0, 200)); }
+  if (!hello) { console.log('NOT CONNECTED'); process.exit(1); }
+  try {
+    const lm = await rpc('rpc.listMethods', {});
+    if (lm.ok) {
+      const s = JSON.stringify(lm.payload);
+      const names = s.match(/"[a-z]+\.[a-zA-Z.]+"/g) || [];
+      console.log('METHODS:', [...new Set(names)].join(', ').slice(0, 1500));
+    } else console.log('rpc.listMethods ERR:', JSON.stringify(lm.error).slice(0, 200));
+  } catch (e) { console.log('rpc.listMethods EXC:', String(e.message || e).slice(0, 120)); }
+  for (const key of KEYS) {
+    try {
+      const r = await rpc('chat.send', { sessionKey: key, message: '/think high', idempotencyKey: 'thinkhigh-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) });
+      console.log('chat.send', key.split(':').slice(-1)[0], '=>', JSON.stringify(r).slice(0, 700));
+    } catch (e) { console.log('chat.send', key, 'ERR', String(e.message || e).slice(0, 200)); }
+    await new Promise(res => setTimeout(res, 1500));
   }
+  try {
+    const sl = await rpc('sessions.list', {});
+    if (sl.ok) {
+      const s = JSON.stringify(sl.payload);
+      for (const key of KEYS) {
+        const i = s.indexOf(key);
+        console.log('AFTER', key.split(':').slice(-1)[0], ':', i >= 0 ? s.slice(i, i + 260) : 'not in list');
+      }
+    } else console.log('sessions.list ERR:', JSON.stringify(sl.error).slice(0, 200));
+  } catch (e) { console.log('sessions.list EXC:', String(e.message || e).slice(0, 120)); }
   process.exit(0);
 }, 3000);
 JSEOF
-"$NODE" /tmp/oc-ws-probe3.mjs 2>&1 | head -40
+"$NODE" /tmp/oc-ws-probe4.mjs 2>&1 | head -30
+echo "--- gateway journal after sends (think/directive lines)"
+sleep 3
+journalctl -u openclaw-gateway.service --since "-3 min" --no-pager 2>/dev/null | grep -iE "think|directive|chat.send|astra" | tail -10
 df -h / | tail -1
-echo "=== TURN EVIDENCE DONE ==="
-EV2_REMOTE
-echo "=== TURN EVIDENCE END ==="set -euo pipefail
-install_root=$1
+echo "=== THINK-HIGH APPLY DONE ==="
+EV3_REMOTE
+echo "=== THINK-HIGH APPLY END ==="install_root=$1
 service_name=$2
 test -d "$install_root"
 systemctl status "$service_name" --no-pager >/dev/null
