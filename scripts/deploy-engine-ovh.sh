@@ -65,69 +65,31 @@ if [[ -n "$REMOTE_USER" ]]; then
 fi
 SSH=(ssh -p "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING" "$REMOTE_TARGET")
 SCP=(scp -P "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING")
-# --- TEMP modelcheck3 + transcript dump (branch feat/ovh-cleanup) ---
-echo "=== MC3 START ==="; date -u
-"${SSH[@]}" bash -s <<'EV8_REMOTE' || echo "EV8_NOTE: mc3 failed (continuing deploy)"
+# --- TEMP reply-text dump (branch feat/ovh-cleanup) ---
+echo "=== REPLYDUMP START ==="; date -u
+"${SSH[@]}" bash -s <<'EV9_REMOTE' || echo "EV9_NOTE: replydump failed (continuing deploy)"
 set -u
-NODEBIN=$(ls -d /home/wirebot/.nvm/versions/node/*/bin 2>/dev/null | tail -1)
 NODE=$(ls -d /home/wirebot/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)
-KEY=agent:verious:discord:channel:1521573237585215558
-echo "--- send modelcheck3 via chat.send"
-cat > /tmp/oc-ws-send4.mjs <<'JSEOF'
-const TOKEN = '88f4cdab-357a-464f-b68d-ebec3ddd2531';
-const ws = new WebSocket('ws://127.0.0.1:18789/');
-let seq = 0; const pending = new Map(); let hello = false;
-function rpc(method, params) {
-  return new Promise((resolve, reject) => {
-    const id = 'r' + (++seq);
-    pending.set(id, resolve);
-    ws.send(JSON.stringify({ type: 'req', id, method, params: params || {} }));
-    setTimeout(() => { if (pending.has(id)) { pending.delete(id); reject(new Error('timeout ' + method)); } }, 10000);
-  });
-}
-ws.onmessage = (ev) => {
-  let m; try { m = JSON.parse(ev.data); } catch { return; }
-  if (m.type === 'event' && m.event === 'connect.challenge') {
-    ws.send(JSON.stringify({ type: 'req', id: 'c0', method: 'connect', params: {
-      minProtocol: 4, maxProtocol: 4,
-      client: { id: 'cli', version: '2026.12.4', platform: 'linux', mode: 'cli' },
-      role: 'operator', scopes: ['operator.read', 'operator.write', 'operator.admin'],
-      auth: { token: TOKEN } } }));
-  } else if (m.type === 'res' && m.id === 'c0') { hello = m.ok; }
-  else if (m.type === 'res' && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
-};
-ws.onerror = (e) => console.log('WS ERROR:', String(e && e.message || e).slice(0, 150));
-setTimeout(async () => {
-  if (!hello) { console.log('NOT CONNECTED'); process.exit(1); }
-  const r = await rpc('chat.send', { sessionKey: 'agent:verious:discord:channel:1521573237585215558', message: '[model-check-3] Reply with exactly one short line: your current model and thinking level.', idempotencyKey: 'modelcheck3-' + Date.now() });
-  console.log('chat.send =>', JSON.stringify(r).slice(0, 400));
-  process.exit(0);
-}, 3000);
-JSEOF
-"$NODE" /tmp/oc-ws-send4.mjs 2>&1 | head -5
-echo "--- wait 120s for turn"
-sleep 120
-echo "--- journal: modelcheck3 outcome"
-journalctl -u openclaw-gateway.service --since "-5 min" --no-pager 2>/dev/null | grep -E "modelcheck3|admitted provider attempt|run agent end" | tail -10 | cut -c1-240
-echo "--- session transcript tail (node:sqlite)"
 "$NODE" -e '
 const { DatabaseSync } = require("node:sqlite");
+const zlib = require("node:zlib");
 const db = new DatabaseSync("/data/wirebot/users/verious/agents/verious/agent/openclaw-agent.sqlite", { readOnly: true });
-const tables = db.prepare("SELECT name FROM sqlite_master WHERE type=?").all("table");
-console.log("tables:", tables.map(t => t.name).join(","));
-for (const t of tables) {
-  if (/messag|turn|event|histor/i.test(t.name)) {
-    try {
-      const rows = db.prepare("SELECT * FROM \"" + t.name + "\" ORDER BY rowid DESC LIMIT 5").all();
-      console.log("--- " + t.name + " (" + rows.length + " rows)");
-      rows.forEach(r => console.log(JSON.stringify(r).slice(0, 260)));
-    } catch (e) {}
+const rows = db.prepare("SELECT seq, event_json, event_zstd FROM transcript_events WHERE session_id=? AND seq BETWEEN 17524 AND 17532 ORDER BY seq").all("2c60bed9-4dde-4864-a6cb-eb4dfc02e9e7");
+for (const r of rows) {
+  let txt = r.event_json;
+  if (!txt && r.event_zstd) {
+    try { txt = zlib.zstdDecompressSync(Buffer.from(r.event_zstd)).toString("utf8"); } catch (e) { txt = "<zstd decode failed: " + e.message + ">"; }
   }
-}' 2>&1 | head -40
+  console.log("=== seq " + r.seq + " ===");
+  console.log((txt || "<null>").slice(0, 1100));
+}
+' 2>&1 | head -60
+echo "--- journal 01:43-01:50 discord/errors"
+journalctl -u openclaw-gateway.service --since "2026-12-21 01:43:00" --until "2026-12-21 01:50:00" --no-pager 2>/dev/null | grep -iE "discord|deliver|post|error|abort|suppress|silent|empty" | grep -viE "healthcheck" | tail -20 | cut -c1-240
 df -h / | tail -1
-echo "=== MC3 DONE ==="
-EV8_REMOTE
-echo "=== MC3 END ==="
+echo "=== REPLYDUMP DONE ==="
+EV9_REMOTE
+echo "=== REPLYDUMP END ==="
 "${SSH[@]}" bash -s -- "$REMOTE_INSTALL_ROOT" "$REMOTE_SERVICE_NAME" <<"REMOTE_PREFLIGHT"
 set -euo pipefail
 install_root=$1
