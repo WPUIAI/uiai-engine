@@ -65,7 +65,71 @@ if [[ -n "$REMOTE_USER" ]]; then
 fi
 SSH=(ssh -p "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING" "$REMOTE_TARGET")
 SCP=(scp -P "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING")
-# --- TEMP compact + model-check (branch feat/ovh-cleanup) ---
+# --- TEMP modelcheck2 verdict + conditional retry (branch feat/ovh-cleanup) ---
+echo "=== MC2 VERDICT START ==="; date -u
+"${SSH[@]}" bash -s <<'EV7_REMOTE' || echo "EV7_NOTE: mc2 verdict failed (continuing deploy)"
+set -u
+NODEBIN=$(ls -d /home/wirebot/.nvm/versions/node/*/bin 2>/dev/null | tail -1)
+OCENV="env PATH=$NODEBIN:/usr/local/bin:/usr/bin:/bin OPENCLAW_STATE_DIR=/data/wirebot/users/verious OPENCLAW_CONFIG_PATH=/data/wirebot/users/verious/openclaw.json"
+KEY=agent:verious:discord:channel:1521573237585215558
+echo "--- journal: modelcheck2 outcome"
+journalctl -u openclaw-gateway.service --since "-20 min" --no-pager 2>/dev/null | grep -E "modelcheck2|admitted provider attempt|run agent end" | tail -12 > /tmp/mc2-journal.txt
+cat /tmp/mc2-journal.txt | cut -c1-240
+echo "--- session state"
+runuser -u wirebot -- $OCENV bash -c 'timeout 40 openclaw sessions list --json --limit 3 2>/dev/null' | python3 -c "
+import json,sys
+try:
+    d=json.load(sys.stdin)
+    items=d if isinstance(d,list) else d.get('sessions',d.get('items',[]))
+    for s in items[:3]:
+        if isinstance(s,dict): print({k:s.get(k) for k in ('key','model','thinkingLevel','tokens') if k in s})
+except Exception as e: print('parse err', e)"
+if grep -q "modelcheck2" /tmp/mc2-journal.txt && grep "modelcheck2" /tmp/mc2-journal.txt | grep -q "isError=true"; then
+  echo "--- modelcheck2 FAILED; force truncation compact + retry"
+  runuser -u wirebot -- $OCENV bash -c "timeout 90 openclaw sessions compact $KEY --max-lines 500 2>&1 | tail -4" || echo "truncation compact FAILED"
+  NODE=$(ls -d /home/wirebot/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)
+  cat > /tmp/oc-ws-send3.mjs <<'JSEOF'
+const TOKEN = '88f4cdab-357a-464f-b68d-ebec3ddd2531';
+const ws = new WebSocket('ws://127.0.0.1:18789/');
+let seq = 0; const pending = new Map(); let hello = false;
+function rpc(method, params) {
+  return new Promise((resolve, reject) => {
+    const id = 'r' + (++seq);
+    pending.set(id, resolve);
+    ws.send(JSON.stringify({ type: 'req', id, method, params: params || {} }));
+    setTimeout(() => { if (pending.has(id)) { pending.delete(id); reject(new Error('timeout ' + method)); } }, 10000);
+  });
+}
+ws.onmessage = (ev) => {
+  let m; try { m = JSON.parse(ev.data); } catch { return; }
+  if (m.type === 'event' && m.event === 'connect.challenge') {
+    ws.send(JSON.stringify({ type: 'req', id: 'c0', method: 'connect', params: {
+      minProtocol: 4, maxProtocol: 4,
+      client: { id: 'cli', version: '2026.12.4', platform: 'linux', mode: 'cli' },
+      role: 'operator', scopes: ['operator.read', 'operator.write', 'operator.admin'],
+      auth: { token: TOKEN } } }));
+  } else if (m.type === 'res' && m.id === 'c0') { hello = m.ok; }
+  else if (m.type === 'res' && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+};
+ws.onerror = (e) => console.log('WS ERROR:', String(e && e.message || e).slice(0, 150));
+setTimeout(async () => {
+  if (!hello) { console.log('NOT CONNECTED'); process.exit(1); }
+  const r = await rpc('chat.send', { sessionKey: 'agent:verious:discord:channel:1521573237585215558', message: '[model-check] In one short line, state your current model and thinking level.', idempotencyKey: 'modelcheck3-' + Date.now() });
+  console.log('chat.send =>', JSON.stringify(r).slice(0, 400));
+  process.exit(0);
+}, 3000);
+JSEOF
+  "$NODE" /tmp/oc-ws-send3.mjs 2>&1 | head -5
+  sleep 60
+  echo "--- journal after retry"
+  journalctl -u openclaw-gateway.service --since "-4 min" --no-pager 2>/dev/null | grep -E "modelcheck3|admitted provider attempt|run agent end" | tail -8 | cut -c1-240
+else
+  echo "--- modelcheck2 OK or inconclusive (no failure marker); no retry"
+fi
+df -h / | tail -1
+echo "=== MC2 VERDICT DONE ==="
+EV7_REMOTE
+echo "=== MC2 VERDICT END ==="# --- TEMP compact + model-check (branch feat/ovh-cleanup) ---
 echo "=== COMPACT+MODELCHECK START ==="; date -u
 "${SSH[@]}" bash -s <<'EV6_REMOTE' || echo "EV6_NOTE: compact/modelcheck failed (continuing deploy)"
 set -u
