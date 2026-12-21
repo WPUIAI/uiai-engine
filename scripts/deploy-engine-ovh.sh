@@ -65,30 +65,15 @@ if [[ -n "$REMOTE_USER" ]]; then
 fi
 SSH=(ssh -p "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING" "$REMOTE_TARGET")
 SCP=(scp -P "$REMOTE_PORT" -o BatchMode=yes -o "StrictHostKeyChecking=$REMOTE_STRICT_HOST_KEY_CHECKING")
-# --- TEMP modelcheck2 verdict + conditional retry (branch feat/ovh-cleanup) ---
-echo "=== MC2 VERDICT START ==="; date -u
-"${SSH[@]}" bash -s <<'EV7_REMOTE' || echo "EV7_NOTE: mc2 verdict failed (continuing deploy)"
+# --- TEMP modelcheck3 + transcript dump (branch feat/ovh-cleanup) ---
+echo "=== MC3 START ==="; date -u
+"${SSH[@]}" bash -s <<'EV8_REMOTE' || echo "EV8_NOTE: mc3 failed (continuing deploy)"
 set -u
 NODEBIN=$(ls -d /home/wirebot/.nvm/versions/node/*/bin 2>/dev/null | tail -1)
-OCENV="env PATH=$NODEBIN:/usr/local/bin:/usr/bin:/bin OPENCLAW_STATE_DIR=/data/wirebot/users/verious OPENCLAW_CONFIG_PATH=/data/wirebot/users/verious/openclaw.json"
+NODE=$(ls -d /home/wirebot/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)
 KEY=agent:verious:discord:channel:1521573237585215558
-echo "--- journal: modelcheck2 outcome"
-journalctl -u openclaw-gateway.service --since "-20 min" --no-pager 2>/dev/null | grep -E "modelcheck2|admitted provider attempt|run agent end" | tail -12 > /tmp/mc2-journal.txt
-cat /tmp/mc2-journal.txt | cut -c1-240
-echo "--- session state"
-runuser -u wirebot -- $OCENV bash -c 'timeout 40 openclaw sessions list --json --limit 3 2>/dev/null' | python3 -c "
-import json,sys
-try:
-    d=json.load(sys.stdin)
-    items=d if isinstance(d,list) else d.get('sessions',d.get('items',[]))
-    for s in items[:3]:
-        if isinstance(s,dict): print({k:s.get(k) for k in ('key','model','thinkingLevel','tokens') if k in s})
-except Exception as e: print('parse err', e)"
-if grep -q "modelcheck2" /tmp/mc2-journal.txt && grep "modelcheck2" /tmp/mc2-journal.txt | grep -q "isError=true"; then
-  echo "--- modelcheck2 FAILED; force truncation compact + retry"
-  runuser -u wirebot -- $OCENV bash -c "timeout 90 openclaw sessions compact $KEY --max-lines 500 2>&1 | tail -4" || echo "truncation compact FAILED"
-  NODE=$(ls -d /home/wirebot/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)
-  cat > /tmp/oc-ws-send3.mjs <<'JSEOF'
+echo "--- send modelcheck3 via chat.send"
+cat > /tmp/oc-ws-send4.mjs <<'JSEOF'
 const TOKEN = '88f4cdab-357a-464f-b68d-ebec3ddd2531';
 const ws = new WebSocket('ws://127.0.0.1:18789/');
 let seq = 0; const pending = new Map(); let hello = false;
@@ -114,22 +99,35 @@ ws.onmessage = (ev) => {
 ws.onerror = (e) => console.log('WS ERROR:', String(e && e.message || e).slice(0, 150));
 setTimeout(async () => {
   if (!hello) { console.log('NOT CONNECTED'); process.exit(1); }
-  const r = await rpc('chat.send', { sessionKey: 'agent:verious:discord:channel:1521573237585215558', message: '[model-check] In one short line, state your current model and thinking level.', idempotencyKey: 'modelcheck3-' + Date.now() });
+  const r = await rpc('chat.send', { sessionKey: 'agent:verious:discord:channel:1521573237585215558', message: '[model-check-3] Reply with exactly one short line: your current model and thinking level.', idempotencyKey: 'modelcheck3-' + Date.now() });
   console.log('chat.send =>', JSON.stringify(r).slice(0, 400));
   process.exit(0);
 }, 3000);
 JSEOF
-  "$NODE" /tmp/oc-ws-send3.mjs 2>&1 | head -5
-  sleep 60
-  echo "--- journal after retry"
-  journalctl -u openclaw-gateway.service --since "-4 min" --no-pager 2>/dev/null | grep -E "modelcheck3|admitted provider attempt|run agent end" | tail -8 | cut -c1-240
-else
-  echo "--- modelcheck2 OK or inconclusive (no failure marker); no retry"
-fi
+"$NODE" /tmp/oc-ws-send4.mjs 2>&1 | head -5
+echo "--- wait 120s for turn"
+sleep 120
+echo "--- journal: modelcheck3 outcome"
+journalctl -u openclaw-gateway.service --since "-5 min" --no-pager 2>/dev/null | grep -E "modelcheck3|admitted provider attempt|run agent end" | tail -10 | cut -c1-240
+echo "--- session transcript tail (node:sqlite)"
+"$NODE" -e '
+const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync("/data/wirebot/users/verious/agents/verious/agent/openclaw-agent.sqlite", { readOnly: true });
+const tables = db.prepare("SELECT name FROM sqlite_master WHERE type=?").all("table");
+console.log("tables:", tables.map(t => t.name).join(","));
+for (const t of tables) {
+  if (/messag|turn|event|histor/i.test(t.name)) {
+    try {
+      const rows = db.prepare("SELECT * FROM \"" + t.name + "\" ORDER BY rowid DESC LIMIT 5").all();
+      console.log("--- " + t.name + " (" + rows.length + " rows)");
+      rows.forEach(r => console.log(JSON.stringify(r).slice(0, 260)));
+    } catch (e) {}
+  }
+}' 2>&1 | head -40
 df -h / | tail -1
-echo "=== MC2 VERDICT DONE ==="
-EV7_REMOTE
-echo "=== MC2 VERDICT END ==="
+echo "=== MC3 DONE ==="
+EV8_REMOTE
+echo "=== MC3 END ==="
 "${SSH[@]}" bash -s -- "$REMOTE_INSTALL_ROOT" "$REMOTE_SERVICE_NAME" <<"REMOTE_PREFLIGHT"
 set -euo pipefail
 install_root=$1
