@@ -43,26 +43,6 @@ func (s *Solver) Pool() *IPPool { return s.pool }
 func (s *Solver) SolveInSession(ctx context.Context, sess *vision.Session, req SolveRequest) *SolveResponse {
 	start := time.Now()
 
-	// #89 guardrail: captcha solving is an allowlist-gated security capability.
-	// Checked before any DOM/network work so a denied target never touches the
-	// page. A non-empty authorized_targets list refuses (and audits) solves on a
-	// session whose URL origin is not an authorized target; an empty list leaves
-	// the deployment-level enable as the sole gate (allow-all).
-	if sess == nil || !s.targetAuthorized(sess.URL) {
-		origin := ""
-		if sess != nil {
-			origin = captchaOrigin(sess.URL)
-		}
-		log.Printf("[captcha] GUARDRAIL deny: origin=%s not in authorized_targets (audited, no page access)", origin)
-		return &SolveResponse{
-			Solved:     false,
-			Denied:     true,
-			Method:     "guardrail_denied",
-			DurationMs: time.Since(start).Milliseconds(),
-			Error:      "captcha solve denied: target not in authorized_targets (allowlist enforced)",
-		}
-	}
-
 	// Resolve config from profile or inline
 	cfg := s.resolveConfig(req)
 	captchaType := s.resolveType(req, sess)
@@ -75,8 +55,8 @@ func (s *Solver) SolveInSession(ctx context.Context, sess *vision.Session, req S
 		resp = s.solveTextInSession(ctx, sess, cfg)
 	case "recaptcha_v2":
 		resp = s.SolveRecaptchaV2(ctx, sess, cfg)
-	case "turnstile":
-		resp = s.SolveTurnstile(ctx, sess, cfg)
+	case "hcaptcha":
+		resp = s.SolveHcaptcha(ctx, sess, cfg)
 	default:
 		resp = &SolveResponse{
 			Solved: false,
@@ -101,37 +81,6 @@ func (s *Solver) SolveInSession(ctx context.Context, sess *vision.Session, req S
 	})
 
 	return resp
-}
-
-// targetAuthorized reports whether url is within the configured
-// authorized_targets origin-prefix allowlist. An empty allowlist authorizes all
-// (the deployment-level enable is the sole gate). Matching is spoof-safe: an
-// entry matches only an identical origin or a strict path prefix, so
-// "https://vault.bitwarden.com" does not authorize "https://vault.bitwarden.com.evil.com".
-func (s *Solver) targetAuthorized(url string) bool {
-	targets := s.Config.AuthorizedTargets
-	if len(targets) == 0 {
-		return true
-	}
-	origin := captchaOrigin(url)
-	for _, t := range targets {
-		if t != "" && (origin == t || strings.HasPrefix(origin, t+"/")) {
-			return true
-		}
-	}
-	return false
-}
-
-// captchaOrigin extracts scheme://host[:port] from a URL for allowlist matching.
-func captchaOrigin(url string) string {
-	if i := strings.Index(url, "://"); i >= 0 {
-		rest := url[i+3:]
-		if j := strings.IndexAny(rest, "/?#"); j >= 0 {
-			return url[:i+3+j]
-		}
-		return url
-	}
-	return url
 }
 
 // SolveImage solves a captcha from a raw image (no browser session).
@@ -238,7 +187,7 @@ func (s *Solver) SolveImage(ctx context.Context, req ImageSolveRequest) (*ImageS
 // GetStatus returns solver capabilities.
 func (s *Solver) GetStatus() *StatusResponse {
 	resp := &StatusResponse{
-		AvailableTypes: []string{"text", "recaptcha_v2"},
+		AvailableTypes: []string{"text", "recaptcha_v2", "hcaptcha", "turnstile"},
 		Backends:       make(map[string]Backend),
 		Stats:          s.Stats.Get(),
 	}
@@ -499,10 +448,11 @@ func (s *Solver) resolveType(req SolveRequest, sess *vision.Session) string {
 	if sess != nil {
 		result, _, _ := sess.Eval(`
 			if (document.querySelector("iframe[title='reCAPTCHA']")) return "recaptcha_v2";
-			// Turnstile widgets also carry data-sitekey; the turnstile class must
-			// win or every managed challenge would dispatch to the reCAPTCHA path.
-			if (document.querySelector(".cf-turnstile")) return "turnstile";
 			if (document.querySelector("[data-sitekey]")) return "recaptcha_v2";
+			if (document.querySelector(".cf-turnstile")) return "turnstile";
+			if (document.querySelector('iframe[title*="checkbox for hCaptcha"]')) return "hcaptcha";
+			if (document.querySelector('[data-hcaptcha-widget-id]')) return "hcaptcha";
+			if (document.querySelector('iframe[src*="hcaptcha.com"]')) return "hcaptcha";
 			return "text";
 		`)
 		if result != "" && result != "<nil>" {

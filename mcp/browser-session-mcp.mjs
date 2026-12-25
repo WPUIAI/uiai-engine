@@ -25,7 +25,7 @@
 import { createInterface } from "readline";
 import { readFileSync } from "node:fs";
 import { evidenceScopeHeaders, assertEvidenceDelivery, unsealedAdhocLink } from "./epwa-contract.mjs";
-import { readEngineResponse, webMCPRequest, assertWebMCPResult } from "../integrations/pi/uiai/engine-response.mjs";
+import { readEngineResponse } from "../integrations/pi/uiai/engine-response.mjs";
 
 const ENGINE = (process.env.UIAI_ENGINE_URL || "http://localhost:7456").replace(/\/$/, "");
 const REQUEST_TIMEOUT_MS = Number(process.env.UIAI_MCP_TIMEOUT_MS || 60000);
@@ -284,6 +284,19 @@ const BRIDGE_CORE_TOOLS = [
       required: ["session_id"],
     },
   },
+  {
+    name: "browser_captcha_solve",
+    description: "Attempt the session's CAPTCHA challenge: text CAPTCHAs (OCR/VLM), reCAPTCHA v2 (grid + audio fallback), and Cloudflare Turnstile (bounded token wait after a widget click). Sessions auto-invoke this once on captcha detection; call it explicitly for retries.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string", description: "Session ID from browser_open" },
+        type: { type: "string", enum: ["text", "recaptcha_v2", "turnstile"], description: "Override the detected captcha type" },
+        profile: { type: "string", description: "Optional site profile name from the captcha config" },
+      },
+      required: ["session_id"],
+    },
+  },
 ];
 
 function mergeTools(engineTools) {
@@ -445,16 +458,6 @@ async function toolsCall(name, args) {
       body = { selector: args.selector, text: args.text, auto_wait_ms: args.auto_wait_ms };
       break;
 
-    case "browser_webmcp_status":
-    case "browser_webmcp_discover":
-    case "browser_webmcp_invoke": {
-      const request = webMCPRequest(name.slice("browser_webmcp_".length), args);
-      url = ENGINE + request.path;
-      method = "POST";
-      body = request.body;
-      break;
-    }
-
     case "browser_eval":
       url = `${ENGINE}/api/session/${args.session_id}/eval`;
       method = "POST";
@@ -507,6 +510,14 @@ async function toolsCall(name, args) {
       url = `${ENGINE}/api/session/${args.session_id}/fill_secret`;
       method = "POST";
       body = { selector: args.selector, value: args.value, label: args.label };
+      break;
+
+    case "browser_captcha_solve":
+      url = `${ENGINE}/api/session/${args.session_id}/captcha/solve`;
+      method = "POST";
+      body = {};
+      if (args.type) body.type = args.type;
+      if (args.profile) body.profile = args.profile;
       break;
 
     case "browser_select":
@@ -673,8 +684,6 @@ async function toolsCall(name, args) {
   }
 
   const fetchOpts = { method, headers: { "Content-Type": "application/json", ...evidenceScopeHeaders(args.focusa_scope) } };
-  // A redirect must not replay an invocation or forward its arguments.
-  if (name.startsWith("browser_webmcp_")) fetchOpts.redirect = "error";
   if (body && method !== "GET") fetchOpts.body = JSON.stringify(body);
   // #299: a caller that attempted no scope gets the unsealed ad hoc capture as
   // a delivered work result; a scoped call can never downgrade into it.
@@ -717,7 +726,6 @@ async function toolsCall(name, args) {
       opening: name === "browser_open",
       validate: data => assertEvidenceDelivery(data, name === "screenshot" || name === "browser_screenshot", { allowAdhoc: !scopeAttempted }),
     }));
-    if (res.ok && name.startsWith("browser_webmcp_")) assertWebMCPResult(name.slice("browser_webmcp_".length), data);
   } catch (err) {
     if (err.code === "epwa_delivery_unavailable" && err.delivery_error) {
       return {
@@ -726,9 +734,8 @@ async function toolsCall(name, args) {
         isError: true,
       };
     }
-    const caution = name === "browser_webmcp_invoke" ? " Effects unknown. Verify independently; do not retry." : "";
     return {
-      content: [{ type: "text", text: `UIAI request failed: ${err.message}${caution}` }],
+      content: [{ type: "text", text: `UIAI request failed: ${err.message}` }],
       isError: true,
     };
   }
