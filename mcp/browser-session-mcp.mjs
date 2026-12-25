@@ -291,7 +291,7 @@ const BRIDGE_CORE_TOOLS = [
       type: "object",
       properties: {
         session_id: { type: "string", description: "Session ID from browser_open" },
-        type: { type: "string", enum: ["text", "recaptcha_v2", "turnstile"], description: "Override the detected captcha type" },
+        type: { type: "string", enum: ["text", "recaptcha_v2", "turnstile", "hcaptcha"], description: "Override the detected captcha type (hcaptcha auto-detected via iframe/src)" },
         profile: { type: "string", description: "Optional site profile name from the captcha config" },
       },
       required: ["session_id"],
