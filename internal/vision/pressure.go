@@ -23,7 +23,7 @@ var (
 func init() { initRecycleRSS() }
 
 func initRecycleRSS() {
-	mb := int64(1536)
+	mb := int64(4096)
 	if v := strings.TrimSpace(os.Getenv("UIAI_RECYCLE_RSS_MB")); v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 64 {
 			mb = n
@@ -146,6 +146,13 @@ func (p *Pool) StartPressureRecycler(every time.Duration) {
 				continue
 			}
 			if p.shouldRecycleByPressure() {
+				p.mu.Lock()
+				active := p.active
+				p.mu.Unlock()
+				if active > 0 && p.rssSampleKB < 8*1024*1024 {
+					log.Printf("[vision] RSS above budget but %d sessions active — deferring recycle", active)
+					continue
+				}
 				log.Printf("[vision] Pressure recycle triggered (tree RSS above budget)")
 				p.scheduleDrainRestart("rss_pressure")
 			}
