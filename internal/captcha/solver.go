@@ -57,6 +57,8 @@ func (s *Solver) SolveInSession(ctx context.Context, sess *vision.Session, req S
 		resp = s.SolveRecaptchaV2(ctx, sess, cfg)
 	case "hcaptcha":
 		resp = s.SolveHcaptcha(ctx, sess, cfg)
+	case "turnstile":
+		resp = s.SolveTurnstile(ctx, sess, cfg)
 	default:
 		resp = &SolveResponse{
 			Solved: false,

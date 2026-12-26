@@ -1,11 +1,11 @@
 {
   "schema": "uiai.distribution_manifest.v2",
-  "release_version": "2.0.62-dev",
+  "release_version": "2.0.63-dev",
   "artifacts": {},
   "compatibility_status": "compatible",
-  "source_commit": "07c41a7",
-  "generated_at": "2026-12-13T01:26:54.935075Z",
-  "engine_version": "2.0.62-dev",
-  "cockpit_version": "0.3.3",
-  "release_track": "engine"
+  "source_commit": "8726697",
+  "generated_at": "2026-12-26T05:22:30.132503Z",
+  "engine_version": "2.0.63-dev",
+  "cockpit_version": "2.0.63-dev",
+  "release_track": "unified"
 }
