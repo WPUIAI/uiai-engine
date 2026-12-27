@@ -17,7 +17,7 @@ import (
 )
 
 // DefaultAITimeout is applied when the caller's context has no deadline.
-const DefaultAITimeout = 60 * time.Second
+const DefaultAITimeout = 180 * time.Second
 
 type Response struct {
 	Content      string  `json:"content"`

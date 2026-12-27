@@ -273,11 +273,11 @@ func (a *Authenticator) validateLicense(key string) (*Identity, error) {
 	}
 
 	var data struct {
-		Valid     bool   `json:"valid"`
-		LicenseID int    `json:"license_id"`
-		Tier      string `json:"tier"`
-		Status    string `json:"status"`
-		Error     string `json:"error"`
+		Valid     bool    `json:"valid"`
+		LicenseID flexInt `json:"license_id"`
+		Tier      string  `json:"tier"`
+		Status    string  `json:"status"`
+		Error     string  `json:"error"`
 	}
 	if err := json.Unmarshal(resp, &data); err != nil {
 		return nil, fmt.Errorf("invalid license response")
@@ -293,7 +293,7 @@ func (a *Authenticator) validateLicense(key string) (*Identity, error) {
 		return nil, e
 	}
 
-	id := &Identity{LicenseKey: key, LicenseID: data.LicenseID, Tier: data.Tier}
+	id := &Identity{LicenseKey: key, LicenseID: int(data.LicenseID), Tier: data.Tier}
 	ttl := time.Duration(a.cfg.WordPress.CacheTTL) * time.Second
 	a.cache.Store(cacheKey, &cachedResult{id, nil, time.Now().Add(ttl)})
 	return id, nil
@@ -317,11 +317,11 @@ func (a *Authenticator) validateAPIKey(key string) (*Identity, error) {
 	}
 
 	var data struct {
-		Valid     bool   `json:"valid"`
-		ClientID  string `json:"client_id"`
-		LicenseID int    `json:"license_id"`
-		Tier      string `json:"tier"`
-		Error     string `json:"error"`
+		Valid     bool    `json:"valid"`
+		ClientID  string  `json:"client_id"`
+		LicenseID flexInt `json:"license_id"`
+		Tier      string  `json:"tier"`
+		Error     string  `json:"error"`
 	}
 	if err := json.Unmarshal(resp, &data); err != nil {
 		return nil, fmt.Errorf("invalid key response")
@@ -332,7 +332,7 @@ func (a *Authenticator) validateAPIKey(key string) (*Identity, error) {
 		return nil, e
 	}
 
-	id := &Identity{APIKey: key, ClientID: data.ClientID, LicenseID: data.LicenseID, Tier: data.Tier}
+	id := &Identity{APIKey: key, ClientID: data.ClientID, LicenseID: int(data.LicenseID), Tier: data.Tier}
 	ttl := time.Duration(a.cfg.WordPress.CacheTTL) * time.Second
 	a.cache.Store(cacheKey, &cachedResult{id, nil, time.Now().Add(ttl)})
 	return id, nil
@@ -420,9 +420,13 @@ func httpPost(url, body, secret string) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 
-	var buf [8192]byte
-	n, _ := resp.Body.Read(buf[:])
-	return buf[:n], nil
+	// Read the full body (bounded). The previous single 8KB Read truncated
+	// larger WP REST responses mid-JSON and wrongly rejected valid licenses.
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
 type nopReadCloser struct {

@@ -122,7 +122,7 @@ func (h *critiqueHandler) critique(w http.ResponseWriter, r *http.Request) {
 		Provider:    req.Provider,
 		Model:       req.Model,
 		Prompt:      prompt,
-		MaxTokens:   4096,
+		MaxTokens:   12000,
 		Temperature: 0.7,
 	}
 	if req.ImageBase64 != "" {
