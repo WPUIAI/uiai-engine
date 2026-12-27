@@ -114,7 +114,7 @@ func NewProvider(cfg *config.Config) *Provider {
 	prov := &Provider{
 		cfg:     cfg,
 		keysTTL: time.Duration(cfg.WordPress.CacheTTL) * time.Second,
-		client:  &http.Client{Timeout: 120 * time.Second},
+		client:  &http.Client{Timeout: 180 * time.Second},
 	}
 	// Eagerly fetch settings from WP on startup so default provider/model
 	// are available before the first AI call.
