@@ -1,6 +1,6 @@
 [package]
 name = "uaiengine-cockpit"
-version = "2.0.68"
+version = "2.0.69"
 edition = "2021"
 description = "UIAI Engine Cockpit — Tauri desktop shell"
 license = "Commercial"

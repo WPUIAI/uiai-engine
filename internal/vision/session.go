@@ -637,7 +637,11 @@ func (sm *SessionManager) closeSession(id string, idleOnly bool, reason string) 
 	sess.stopScreencastLocked()
 	sess.clearDownloadsLocked()
 	if sess.page != nil {
-		sm.pool.ReleasePage(sess.page)
+		// #374: release to the session's own source. Foreign-pool pages
+		// released into the primary pool both corrupted its channel and
+		// decremented active_pages without a matching acquire (the negative
+		// counter that blocked engine deploys).
+		sess.pool.ReleasePage(sess.page)
 		sess.page = nil
 	}
 	log.Printf("[session] closed %s (navs=%d, snaps=%d, age=%s)", id, sess.NavCount, sess.SnapCount, time.Since(sess.CreatedAt).Round(time.Second))
@@ -696,6 +700,16 @@ type SnapResult struct {
 	Title      string         `json:"title"`
 	Duration   int64          `json:"duration_ms"`
 	DOM        map[string]any `json:"dom,omitempty"`
+}
+
+// UsesPrimaryPool reports whether this session's page belongs to the given
+// pool source. Profile-runtime and attached-operator sessions hold pages in
+// a different browser; the Reconciler can only enumerate the primary pool's
+// targets and must not judge foreign-pool sessions against that list (#374).
+func (s *Session) UsesPrimaryPool(primary PoolSource) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pool == primary
 }
 
 // PageTargetID returns the CDP target id of the session's page, or "" when

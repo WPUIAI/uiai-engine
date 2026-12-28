@@ -172,6 +172,14 @@ func (r *Reconciler) ReconcileOnce() {
 		if tid == "" {
 			continue // indeterminate this pass; never kill on unknown
 		}
+		if !s.UsesPrimaryPool(r.sm.pool) {
+			// #374: profile-runtime / attached-operator sessions live in a
+			// different browser whose targets this pass cannot enumerate;
+			// judging them against the primary pool's target list reaped
+			// live sessions (~30s after open). Their lifecycle is owned by
+			// their own source's idle rules, not by this diff.
+			continue
+		}
 		if !live[tid] {
 			if err := r.sm.Close(s.ID); err == nil {
 				reaped++
