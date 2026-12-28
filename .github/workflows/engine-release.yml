@@ -333,7 +333,6 @@ jobs:
       - name: Verify draft bytes and publish
         env:
           GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.build-release.outputs.release_tag }}
           EXPECTED_SHA256: ${{ needs.build-release.outputs.sha256 }}
         shell: bash
@@ -342,14 +341,14 @@ jobs:
           # #375: this job has no checkout; every gh call needs -R because
           # gh otherwise falls back to local git discovery and fails with
           # "fatal: not a git repository".
-          state="$(gh release view "$RELEASE_TAG" -R "$REPOSITORY" --json isDraft --jq '.isDraft')"
+          state="$(gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')"
           [[ "$state" == true ]] || { echo 'Only an unmodified draft may be promoted' >&2; exit 2; }
           [[ "$EXPECTED_SHA256" =~ ^[a-f0-9]{64}$ ]] || { echo 'Missing tested artifact digest' >&2; exit 2; }
           candidate="$(mktemp -d)"
-          gh release download "$RELEASE_TAG" -R "$REPOSITORY" --pattern "$ENGINE_ASSET_NAME" --dir "$candidate"
+          gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --pattern "$ENGINE_ASSET_NAME" --dir "$candidate"
           actual="$(sha256sum "$candidate/$ENGINE_ASSET_NAME" | awk '{print $1}')"
           [[ "$actual" == "$EXPECTED_SHA256" ]] || { echo 'Draft differs from tested deployed artifact' >&2; exit 2; }
           case "$RELEASE_TAG" in
-            *-dev*) gh release edit "$RELEASE_TAG" -R "$REPOSITORY" --draft=false --prerelease --latest=false ;;
-            *) gh release edit "$RELEASE_TAG" -R "$REPOSITORY" --draft=false --prerelease=false --latest ;;
+            *-dev*) gh release edit "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false ;;
+            *) gh release edit "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest ;;
           esac
