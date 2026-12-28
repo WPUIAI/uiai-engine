@@ -119,6 +119,7 @@ type Session struct {
 	SnapshotCount int          `json:"snapshot_count"`
 	Scope         ScopeRef     `json:"scope"`
 	FocusaScope   *FocusaScope `json:"focusa_scope,omitempty"`
+	ProfileID     string       `json:"browser_profile,omitempty"` // non-empty when riding a configured profile runtime
 
 	page              *rod.Page
 	pool              PoolSource
@@ -162,6 +163,34 @@ type SessionManager struct {
 	// defaults preserve the historic contract (MaxSessions, globalMaxSessions,
 	// SessionTTL).
 	limits SessionLimits
+	// profileResolver (optional) maps a configured browser-profile name to a
+	// page source so /api/session sessions can ride profile-scoped runtimes
+	// (e.g. authenticated residential proxy routes) with the full session
+	// toolset. Registered by the profiled engine wrapper.
+	profileResolver ProfilePoolResolver
+}
+
+// ProfilePoolResolver resolves a configured browser-profile name to a page
+// source. Registered by the profiled engine; nil means profiles are
+// unavailable for sessions.
+type ProfilePoolResolver func(name string) (PoolSource, error)
+
+// SetProfileResolver installs (or clears, with nil) the profile resolver.
+func (sm *SessionManager) SetProfileResolver(r ProfilePoolResolver) {
+	sm.mu.Lock()
+	sm.profileResolver = r
+	sm.mu.Unlock()
+}
+
+// ResolveProfilePool resolves a profile name through the registered resolver.
+func (sm *SessionManager) ResolveProfilePool(name string) (PoolSource, error) {
+	sm.mu.RLock()
+	r := sm.profileResolver
+	sm.mu.RUnlock()
+	if r == nil {
+		return nil, fmt.Errorf("browser profiles unavailable for sessions on this engine")
+	}
+	return r(name)
 }
 
 const globalMaxSessions = 16 // default hard global cap across all scopes

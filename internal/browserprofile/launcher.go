@@ -108,7 +108,11 @@ func BuildChromiumLauncher(profile ResolvedProfile) (*launcher.Launcher, error) 
 		l = l.Set("user-agent", ua)
 	}
 	if profile.Network.ProxyServer != "" {
-		l = l.Set("proxy-server", profile.Network.ProxyServer)
+		addr, rerr := relayAddrFor(profile.Network.ProxyServer)
+		if rerr != nil {
+			return nil, rerr
+		}
+		l = l.Set("proxy-server", addr)
 	}
 	if profile.Launch.UserDataDir != "" {
 		dir, err := canonicalProfileDir(profile.Launch.UserDataDir)

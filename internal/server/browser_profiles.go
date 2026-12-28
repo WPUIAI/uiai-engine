@@ -21,6 +21,7 @@ import (
 type ProfiledEngine struct {
 	*Engine
 	browserProfiles *browserprofile.Manager
+	profilePools    *profilePoolRegistry
 }
 
 // NewWithBrowserProfiles builds the existing engine, loads browser profiles
@@ -41,10 +42,12 @@ func NewWithBrowserProfiles(cfg *config.Config, configPath string) *ProfiledEngi
 		return profiled
 	}
 	profiled.browserProfiles = manager
+	profiled.profilePools = newProfilePoolRegistry(engine)
+	engine.sessions.SetProfileResolver(profiled.profilePools.resolverFor(manager))
 	engine.router.Route("/api/browser", func(r chi.Router) {
 		routes.MountBrowserProfileRoutes(r, manager, engine.captcha)
 	})
-	log.Printf("[browser-profile] enabled: default=%s profiles=%v", registry.Config().DefaultProfile, registry.Names())
+	log.Printf("[browser-profile] enabled: default=%s profiles=%v (session resolver active)", registry.Config().DefaultProfile, registry.Names())
 	return profiled
 }
 
@@ -57,6 +60,10 @@ func (e *ProfiledEngine) Run() error {
 	if e.browserProfiles != nil {
 		defer e.browserProfiles.CloseAll()
 	}
+	if e.profilePools != nil {
+		defer e.profilePools.CloseAll()
+	}
+	defer browserprofile.CloseProfileRelays()
 	return e.Engine.Run()
 }
 

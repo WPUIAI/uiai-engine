@@ -65,15 +65,16 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 	// Open a new session
 	r.Post("/", func(w http.ResponseWriter, req *http.Request) {
 		var body struct {
-			URL          string              `json:"url"`
-			Width        int                 `json:"width"`
-			Height       int                 `json:"height"`
-			FocusaScope  *vision.FocusaScope `json:"focusa_scope"`
-			WorkpointID  string              `json:"workpoint_id"`
-			ContinuityID string              `json:"continuity_id"`
-			ProjectRoot  string              `json:"project_root"`
-			EvidenceRef  string              `json:"evidence_ref"`
-			ActorRef     string              `json:"actor_ref"`
+			URL            string              `json:"url"`
+			Width          int                 `json:"width"`
+			Height         int                 `json:"height"`
+			FocusaScope    *vision.FocusaScope `json:"focusa_scope"`
+			WorkpointID    string              `json:"workpoint_id"`
+			ContinuityID   string              `json:"continuity_id"`
+			ProjectRoot    string              `json:"project_root"`
+			EvidenceRef    string              `json:"evidence_ref"`
+			ActorRef       string              `json:"actor_ref"`
+			BrowserProfile string              `json:"browser_profile,omitempty"`
 		}
 		json.NewDecoder(req.Body).Decode(&body)
 
@@ -82,7 +83,22 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 			return
 		}
 
-		sess, snap, err := sm.Open(body.URL, body.Width, body.Height)
+		var sess *vision.Session
+		var snap *vision.SnapResult
+		var err error
+		if body.BrowserProfile != "" {
+			source, rerr := sm.ResolveProfilePool(body.BrowserProfile)
+			if rerr != nil {
+				writeSessionError(w, http.StatusBadRequest, "profile_unavailable", rerr, nil)
+				return
+			}
+			sess, snap, err = sm.OpenAttached(source, body.URL, body.Width, body.Height, vision.DefaultHostScope())
+			if sess != nil {
+				sess.ProfileID = body.BrowserProfile
+			}
+		} else {
+			sess, snap, err = sm.Open(body.URL, body.Width, body.Height)
+		}
 		if err != nil {
 			writeSessionError(w, 500, classifySessionError(err), err, sess)
 			return
@@ -103,7 +119,11 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 			}
 		}
 
-		if !writeSessionSnapshot(w, req, cfg, sess, snap, http.StatusCreated, map[string]any{"session": sessionInfoPayload(sess)}) {
+		created := map[string]any{"session": sessionInfoPayload(sess)}
+	if sess.ProfileID != "" {
+		created["browser_profile"] = sess.ProfileID
+	}
+	if !writeSessionSnapshot(w, req, cfg, sess, snap, http.StatusCreated, created) {
 			// The caller never received a session id, so the session would
 			// leak until TTL and hold a per-scope slot; close it now.
 			if cleanupErr := sm.Close(sess.ID); cleanupErr != nil && !errors.Is(cleanupErr, vision.ErrSessionNotFound) {
