@@ -81,10 +81,10 @@ func (s *Solver) SolveTurnstile(ctx context.Context, sess *vision.Session, cfg S
 	// Parse widget position
 	type tsWidget struct {
 		Found string  `json:"found"`
-		X      float64 `json:"x"`
-		Y      float64 `json:"y"`
-		W      float64 `json:"w"`
-		H      float64 `json:"h"`
+		X     float64 `json:"x"`
+		Y     float64 `json:"y"`
+		W     float64 `json:"w"`
+		H     float64 `json:"h"`
 	}
 	var widget tsWidget
 	if err := json.Unmarshal([]byte(widgetResult), &widget); err != nil {
@@ -98,6 +98,26 @@ func (s *Solver) SolveTurnstile(ctx context.Context, sess *vision.Session, cfg S
 	}
 	if widget.Found == "none" {
 		return &SolveResponse{Solved: false, Type: "turnstile", Error: "no turnstile widget found", Method: "token_wait"}
+	}
+
+	// #374: Cloudflare managed challenges self-clear without interaction.
+	// Clicking the widget (and re-clicking every 5s) fights the auto-clear
+	// and has been observed to crash the tab on interstitial pages. Wait
+	// passively for the token first; only interact when passivity fails.
+	passiveWait := 15
+	for i := 0; i < passiveWait; i++ {
+		time.Sleep(1 * time.Second)
+		checkResult, _, _ := sess.Eval(tsTokenCheckJS)
+		if checkResult == "SOLVED" {
+			log.Printf("[turnstile] SOLVED passively in %d seconds (no clicks)", i+1)
+			return &SolveResponse{
+				Solved:     true,
+				Type:       "turnstile",
+				Method:     "passive_wait",
+				Attempts:   1,
+				DurationMs: time.Since(start).Milliseconds(),
+			}
+		}
 	}
 
 	// Step 2: Click the widget (center of the widget area — the checkbox)

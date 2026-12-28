@@ -682,6 +682,19 @@ func (p *Pool) ReleasePage(page *rod.Page) {
 	p.releasePage(page)
 }
 
+// releaseActiveLocked decrements the active-page counter, never below zero.
+// #374: reaped/crashed pages can reach releasePage through more than one
+// cleanup path; an unguarded decrement drove the counter negative and
+// permanently blocked engine deploys (assert_idle requires pages == 0).
+// Underflow is logged so the true double-release caller stays traceable.
+func (p *Pool) releaseActiveLocked() {
+	if p.active > 0 {
+		p.active--
+		return
+	}
+	log.Printf("[vision] active-page underflow blocked (active=%d); trace double-release", p.active)
+}
+
 func (p *Pool) releasePage(page *rod.Page) {
 	if page == nil {
 		return
@@ -692,7 +705,7 @@ func (p *Pool) releasePage(page *rod.Page) {
 		log.Printf("[vision] isolated page disposal failed: %v", err)
 		p.mu.Lock()
 		p.created--
-		p.active--
+		p.releaseActiveLocked()
 		p.scheduleIdleShutdown()
 		p.mu.Unlock()
 		return
@@ -705,14 +718,14 @@ func (p *Pool) releasePage(page *rod.Page) {
 		log.Printf("[vision] isolated page replenishment failed: %v", err)
 		p.mu.Lock()
 		p.created--
-		p.active--
+		p.releaseActiveLocked()
 		p.scheduleIdleShutdown()
 		p.mu.Unlock()
 		return
 	}
 	discard := false
 	p.mu.Lock()
-	p.active--
+	p.releaseActiveLocked()
 	if browser != p.browser {
 		// A concurrent browser restart cannot republish a page from the old one.
 		p.created--
