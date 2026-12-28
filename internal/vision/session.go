@@ -934,6 +934,33 @@ func (s *Session) MouseClickAt(x, y int) error {
 	return mouse.Click(proto.InputMouseButtonLeft, 1)
 }
 
+// MouseDragAt performs a trusted CDP drag gesture: press at (x1,y1), move
+// linearly to (x2,y2) across steps, release. Drag-and-drop challenge widgets
+// (hCaptcha drag variant) require the held gesture; clicks cannot express it.
+func (s *Session) MouseDragAt(x1, y1, x2, y2, steps int) error {
+	s.mu.Lock()
+	page := s.page
+	s.mu.Unlock()
+	if page == nil {
+		return fmt.Errorf("session closed")
+	}
+	if steps <= 0 {
+		steps = 25
+	}
+	mouse := page.Mouse
+	if err := mouse.MoveTo(proto.Point{X: float64(x1), Y: float64(y1)}); err != nil {
+		return err
+	}
+	if err := mouse.Down(proto.InputMouseButtonLeft, 1); err != nil {
+		return err
+	}
+	if err := mouse.MoveLinear(proto.Point{X: float64(x2), Y: float64(y2)}, steps); err != nil {
+		return err
+	}
+	time.Sleep(30 * time.Millisecond)
+	return mouse.Up(proto.InputMouseButtonLeft, 1)
+}
+
 func (s *Session) ClickAt(x, y int) (*SnapResult, string, error) {
 	selector, err := s.SelectorAt(x, y)
 	if err != nil {

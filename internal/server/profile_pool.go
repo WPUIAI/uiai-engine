@@ -26,6 +26,7 @@ import (
 	"github.com/WPUIAI/uiai-engine/internal/browserprofile"
 	"github.com/WPUIAI/uiai-engine/internal/vision"
 	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/proto"
 )
 
 const profileIdleShutdown = 5 * time.Minute
@@ -84,6 +85,44 @@ func (p *profilePoolSource) ReleasePage(pg *rod.Page) {
 	if p.pages == 0 && p.handle != nil {
 		p.startIdleShutdownLocked()
 	}
+}
+
+// PageTargets enumerates live page targets in this profile's browser so the
+// vision reconciler can see profile-backed sessions as alive (TargetSource).
+func (p *profilePoolSource) PageTargets() []vision.PageTargetInfo {
+	p.mu.Lock()
+	h := p.handle
+	p.mu.Unlock()
+	rt, ok := h.(*browserprofile.Runtime)
+	if !ok || rt == nil || rt.Browser == nil {
+		return nil
+	}
+	res, err := proto.TargetGetTargets{}.Call(rt.Browser)
+	if err != nil {
+		return nil
+	}
+	out := make([]vision.PageTargetInfo, 0, len(res.TargetInfos))
+	for _, t := range res.TargetInfos {
+		if t.Type != "page" {
+			continue
+		}
+		out = append(out, vision.PageTargetInfo{ID: string(t.TargetID), URL: t.URL})
+	}
+	return out
+}
+
+// CloseTarget force-closes a target by ID in this profile's browser
+// (TargetSource; reserved for reconciler use).
+func (p *profilePoolSource) CloseTarget(targetID string) error {
+	p.mu.Lock()
+	h := p.handle
+	p.mu.Unlock()
+	rt, ok := h.(*browserprofile.Runtime)
+	if !ok || rt == nil || rt.Browser == nil {
+		return fmt.Errorf("profile browser not running")
+	}
+	_, err := proto.TargetCloseTarget{TargetID: proto.TargetTargetID(targetID)}.Call(rt.Browser)
+	return err
 }
 
 func (p *profilePoolSource) failClosedLocked() {

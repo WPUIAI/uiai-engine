@@ -559,6 +559,30 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 		})
 
 		// Click — accepts CSS selector or @ref from snapshot
+		r.Post("/drag", func(w http.ResponseWriter, req *http.Request) {
+			sess, ok := sm.Get(chi.URLParam(req, "sessionID"))
+			if !ok {
+				writeJSON(w, 404, map[string]string{"error": "session not found"})
+				return
+			}
+			var body struct {
+				X1    int `json:"x1"`
+				Y1    int `json:"y1"`
+				X2    int `json:"x2"`
+				Y2    int `json:"y2"`
+				Steps int `json:"steps"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.X1 < 0 || body.Y1 < 0 || body.X2 < 0 || body.Y2 < 0 {
+				writeJSON(w, 400, map[string]string{"error": "x1,y1,x2,y2 (non-negative ints) required; steps optional"})
+				return
+			}
+			if err := sess.MouseDragAt(body.X1, body.Y1, body.X2, body.Y2, body.Steps); err != nil {
+				writeSessionError(w, 500, "drag_failed", err, sess, map[string]any{"action": "drag"})
+				return
+			}
+			writeJSON(w, 200, map[string]any{"status": "dragged", "from": []int{body.X1, body.Y1}, "to": []int{body.X2, body.Y2}, "steps": body.Steps})
+			})
+
 		r.Post("/click", func(w http.ResponseWriter, req *http.Request) {
 			sess, ok := sm.Get(chi.URLParam(req, "sessionID"))
 			if !ok {

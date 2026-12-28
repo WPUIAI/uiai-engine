@@ -140,8 +140,29 @@ func (r *Reconciler) ReconcileOnce() {
 		live[t.ID] = true
 	}
 
-	// Session target-ID set (skip sessions whose lookup failed this pass).
+	// Browser-profile sessions (#366) ride separate profile browsers whose
+	// targets never appear in the native pool's target list. Enumerate every
+	// session-attached pool's live targets so active profile sessions are
+	// never reaped as "target gone". Orphan cleanup stays scoped to the
+	// native pool above; profile browsers are lifecycle-managed by their pool.
 	sessions := r.sm.List()
+	poolSeen := make(map[PoolSource]bool)
+	for _, s := range sessions {
+		src := s.pool
+		if src == nil || src == r.sm.pool || poolSeen[src] {
+			continue
+		}
+		pts, ok := src.(TargetSource)
+		if !ok {
+			continue
+		}
+		poolSeen[src] = true
+		for _, t := range pts.PageTargets() {
+			live[t.ID] = true
+		}
+	}
+
+	// Session target-ID set (skip sessions whose lookup failed this pass).
 	sessionTargets := make(map[string]bool, len(sessions))
 	for _, s := range sessions {
 		if tid := s.PageTargetID(); tid != "" {
