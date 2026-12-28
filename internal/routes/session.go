@@ -593,7 +593,11 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 						writeSessionError(w, 500, "auto_wait_failed", err, sess)
 						return
 					}
-					snap, _ := sess.Screenshot("jpeg", 60)
+					snap, shotErr := sess.Screenshot("jpeg", 60)
+					if shotErr != nil || snap == nil {
+						writeJSON(w, http.StatusOK, map[string]any{"status": "raw_clicked", "x": *body.X, "y": *body.Y, "snapshot": "unavailable"})
+						return
+					}
 					writeSessionSnapshot(w, req, cfg, sess, snap, http.StatusOK, nil)
 					return
 				}
