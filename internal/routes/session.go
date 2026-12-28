@@ -141,6 +141,18 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 					next.ServeHTTP(w, req)
 					return
 				}
+				// #372-adjacent: a captcha-class challenge page is a machine-solvable
+				// context by design — the engine's own solver inspects and acts on it.
+				// Admit the read-only + solving routes so agents can visually inspect
+				// and attempt custom (non-standard-selector) challenges. credential_form
+				// and other classes stay fully gated.
+				if ch := sess.CurrentAuthChallenge(); ch != nil && ch.Class == "captcha" {
+					p2 := req.URL.Path
+					if strings.HasSuffix(p2, "/screenshot") || strings.HasSuffix(p2, "/read") || strings.HasSuffix(p2, "/snapshot") || strings.HasSuffix(p2, "/eval") || strings.HasSuffix(p2, "/eval_async") || strings.HasSuffix(p2, "/click") {
+						next.ServeHTTP(w, req)
+						return
+					}
+				}
 				// Never expose a challenged session to another WebMCP caller.
 				if strings.Contains(req.URL.Path, "/webmcp/") {
 					if !sess.WebMCPPrincipalMatches(webMCPPrincipal(req)) {
@@ -558,6 +570,7 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 				AutoWaitMs int    `json:"auto_wait_ms"`
 				X          *int   `json:"x"`
 				Y          *int   `json:"y"`
+				Raw        bool   `json:"raw"`
 			}
 			json.NewDecoder(req.Body).Decode(&body)
 			// #303: selector OR x/y coordinates — canvas apps have no selectable
@@ -569,6 +582,19 @@ func MountSessionRoutes(r chi.Router, cfg *config.Config, sm *vision.SessionMana
 			if body.Selector == "" {
 				if *body.X < 0 || *body.Y < 0 {
 					writeJSON(w, 400, map[string]string{"error": "x/y must be non-negative viewport coordinates"})
+					return
+				}
+				if body.Raw {
+					if err := sess.MouseClickAt(*body.X, *body.Y); err != nil {
+						writeSessionError(w, 500, "raw_click_failed", err, sess, map[string]any{"action": "click", "x": *body.X, "y": *body.Y, "raw": true})
+						return
+					}
+					if err := applyAutoWait(sess, body.AutoWaitMs); err != nil {
+						writeSessionError(w, 500, "auto_wait_failed", err, sess)
+						return
+					}
+					snap, _ := sess.Screenshot("jpeg", 60)
+					writeSessionSnapshot(w, req, cfg, sess, snap, http.StatusOK, nil)
 					return
 				}
 				snap, target, err := sess.ClickAt(*body.X, *body.Y)

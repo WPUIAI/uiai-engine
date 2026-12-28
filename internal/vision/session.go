@@ -916,6 +916,24 @@ func (s *Session) SelectorAt(x, y int) (string, error) {
 }
 
 // ClickAt clicks the element at viewport coordinates and returns a screenshot after.
+// MouseClickAt dispatches a raw CDP mouse click at viewport coordinates with no
+// element resolution. Required for cross-origin iframe targets (hCaptcha and
+// similar challenge widgets) where elementFromPoint returns the host <iframe>
+// and selector-based clicks can never reach the iframe content.
+func (s *Session) MouseClickAt(x, y int) error {
+	s.mu.Lock()
+	page := s.page
+	s.mu.Unlock()
+	if page == nil {
+		return fmt.Errorf("session closed")
+	}
+	mouse := page.Mouse
+	if err := mouse.MoveTo(proto.Point{X: float64(x), Y: float64(y)}); err != nil {
+		return err
+	}
+	return mouse.Click(proto.InputMouseButtonLeft, 1)
+}
+
 func (s *Session) ClickAt(x, y int) (*SnapResult, string, error) {
 	selector, err := s.SelectorAt(x, y)
 	if err != nil {
