@@ -60,6 +60,14 @@ An Evaluation lease must specify:
 
 After expiry/revocation, UIAI Engine preserves safe diagnostics, license recovery, operator-owned data/artifacts, export where applicable, and uninstall guidance. It denies new execution.
 
+## Using the lifetime Focusa + UIAI bundle offline
+
+UIAI Engine can use a verified permanent bundle already activated in Focusa on
+this machine. It checks the signed bundle and the local Focusa node identity
+before enabling local features; a Focusa-only license or a lease for a different
+node does not qualify. This does not grant hosted access or change the rules for
+remote callers. Restart UIAI Engine after activating or replacing the grant.
+
 ## What requires a commercial or other explicit product grant
 
 A separate applicable grant is required for:

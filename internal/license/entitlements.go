@@ -245,6 +245,15 @@ func FeatureEnabled(id *auth.Identity, feature string, r *http.Request) bool {
 			return true
 		}
 	}
+	// 3. Verified permanent local right (Spec 172): an independent signed
+	// offline reader consults the Focusa authority state on this machine.
+	// A verified permanent operator grant enables the license-gated local
+	// software feature set with no online cache dependency.
+	if isLoopbackRequest(r) {
+		if grant, err := LoadPermanentGrant(); err == nil && grant != nil {
+			return grant.Features[feature]
+		}
+	}
 	return false
 }
 
