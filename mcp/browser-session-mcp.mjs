@@ -284,19 +284,6 @@ const BRIDGE_CORE_TOOLS = [
       required: ["session_id"],
     },
   },
-  {
-    name: "browser_captcha_solve",
-    description: "Attempt the session's CAPTCHA challenge: text CAPTCHAs (OCR/VLM), reCAPTCHA v2 (grid + audio fallback), and Cloudflare Turnstile (bounded token wait after a widget click). Sessions auto-invoke this once on captcha detection; call it explicitly for retries.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        session_id: { type: "string", description: "Session ID from browser_open" },
-        type: { type: "string", enum: ["text", "recaptcha_v2", "turnstile", "hcaptcha"], description: "Override the detected captcha type (hcaptcha auto-detected via iframe/src)" },
-        profile: { type: "string", description: "Optional site profile name from the captcha config" },
-      },
-      required: ["session_id"],
-    },
-  },
 ];
 
 function mergeTools(engineTools) {
@@ -520,14 +507,6 @@ async function toolsCall(name, args) {
       url = `${ENGINE}/api/session/${args.session_id}/fill_secret`;
       method = "POST";
       body = { selector: args.selector, value: args.value, label: args.label };
-      break;
-
-    case "browser_captcha_solve":
-      url = `${ENGINE}/api/session/${args.session_id}/captcha/solve`;
-      method = "POST";
-      body = {};
-      if (args.type) body.type = args.type;
-      if (args.profile) body.profile = args.profile;
       break;
 
     case "browser_select":
